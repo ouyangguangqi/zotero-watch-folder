@@ -23,7 +23,7 @@ Zotero plugin: watches a folder, imports PDFs, mirrors a Zotero library to disk,
 - For complex multi-part work, prefer delegating disjoint slices to parallel sub-agents and coordinating; keep live-MCP testing serial (one flaky bridge).
 
 ## TESTING — never assume it works
-- Run `npx vitest run` (single file: `npx vitest run test/unit/<m>.test.mjs`; by name: `-t "<name>"`). Suite must stay green before any commit/checkpoint. **965 tests across 28 files** — update this count when it changes.
+- Run `npx vitest run` (single file: `npx vitest run test/unit/<m>.test.mjs`; by name: `-t "<name>"`). Suite must stay green before any commit/checkpoint. **988 tests across 29 files** — update this count when it changes.
 - New module → `test/unit/<m>.test.mjs`, import SUT from `../../content/<m>.mjs`, `vi.mock` deps per-file, reset in `beforeEach`. `test/setup/geckoMocks.js` stubs `Zotero`/`IOUtils`/`PathUtils`/`Services`/`crypto.subtle`. The `_hashCache.mjs` singleton must be cleared in `beforeEach` if you mock `getFileHash`.
 - Live verification = `.private/mcp-runbooks/` (maintainer-only). Run **SMOKE.md S.1–S.7** before tagging a release. Version-guard first: `zotero_plugin_list` must equal source version, else you're testing stale code.
 
@@ -72,7 +72,12 @@ Zotero plugin: watches a folder, imports PDFs, mirrors a Zotero library to disk,
   - Safety/UX: `bulkGuard`, `watchRootGuard`, `suppressionResolver`, `warningSink`, `fileMissing`, `storageStrategy`, `reconcile` (Check & Repair: detect() READ-ONLY + applyRepairs() additive-only, re-validates each finding at apply time), `_hashCache`.
 - `content/preferences.{xhtml,js}` + `content/setupWizard.{xhtml,js}` — copied verbatim, not bundled.
 - `dist/content/scripts/watchFolder.js` — esbuild IIFE bundle. **What Zotero runs.**
-- `prefs.js` / bootstrap `_set` — **34 default keys** under `extensions.zotero.watchFolder.*` (kept in lockstep). `build/*.mjs` — release pipeline. `.private/` — gitignored maintainer docs/runbooks. `tools/hooks/commit-msg` strips AI trailers (`git config core.hooksPath tools/hooks`).
+- `prefs.js` / bootstrap `_set` — **39 default keys** under `extensions.zotero.watchFolder.*` (kept in lockstep). `build/*.mjs` — release pipeline. `.private/` — gitignored maintainer docs/runbooks. `tools/hooks/commit-msg` strips AI trailers (`git config core.hooksPath tools/hooks`).
+
+# MULTI-MAPPING (v2.9, opt-in — `watchMappingsMulti`, default OFF)
+- Watch MULTIPLE folders, each → its own target (collection or library) with its own storage. `content/mappings.mjs` is the registry: `getActiveMappings()` returns one synthesized-legacy mapping when the gate is OFF (byte-identical single-root behavior) or the parsed `watchMappings` JSON array when ON. `watchFolder._scan` loops `getActiveMappings()` → `_scanMapping(ctx)`; every scope call takes an optional `ctx` (canonicalPath) and every tracking mutation is scoped by `mappingId` (composite `_files` key `mappingId\0localPath`; records default `mappingId='legacy'`).
+- **IMPORT-ONLY while multi is active:** `_effectiveMode(ctx)` / `syncCoordinator` / `handleNotification` force Mode 1 when `isMultiMappingActive()` — so a multi-folder setup never mirrors or deletes. Single-root Mode 2/3 is fully preserved (gate off). `_handleExternalDeletions` filters tracked records to the owning mapping (a per-mapping scan must never see another mapping's files as deleted). Per-mapping Mode 2/3 hardening (baseline is already per-mapping via `baselineCompletedByMapping`; fingerprint/bulkGuard/mirrorExecutor still need per-mapping keying) is a deferred pass.
+- Config-time overlap ban: `mappings.validateMapping` rejects nested/duplicate roots + roots overlapping the Zotero data dir (reuses `utils.isWatchRootUnsafe`). UI: prefs "Multiple watch folders" card → `Zotero.WatchFolder.runAddMappingWizard` / `removeMappingInteractive` (reuse the existing wizard pickers). Migration `_migrateToWatchMappings` (bootstrap, fail-closed) folds an existing install into `watchMappings[legacy]` but leaves the gate OFF.
 
 # COMMANDS
 | Cmd | Does |
