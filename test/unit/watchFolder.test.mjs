@@ -197,7 +197,7 @@ describe('WatchFolderService — Mode 1 deletion gates', () => {
 
     await service._handleExternalDeletions(new Set(), []);
 
-    expect(service._trackingStore.update).toHaveBeenCalledWith('/watch/gone.pdf', { state: 'missing' });
+    expect(service._trackingStore.update).toHaveBeenCalledWith('/watch/gone.pdf', { state: 'missing' }, 'legacy');
     // Mode 1 must NOT trash the Zotero attachment.
     expect(globalThis.Zotero.Items.getByLibraryAndKeyAsync).not.toHaveBeenCalled();
     expect(service._trackingStore.removeByAttachmentKey).not.toHaveBeenCalled();
@@ -527,7 +527,7 @@ describe('UT-053: WatchFolderService move detection (drag-into-subfolder) — v2
 
     expect(movedItem.deleted).toBe(false);
     expect(globalThis.Services.prompt.alert).not.toHaveBeenCalled();
-    expect(service._trackingStore.remove).toHaveBeenCalledWith('/watch/paper.pdf');
+    expect(service._trackingStore.remove).toHaveBeenCalledWith('/watch/paper.pdf', 'legacy');
     expect(service._trackingStore.add).toHaveBeenCalledWith(
       // Post-#25 migration: localPath is now sync-root-relative.
       expect.objectContaining({ localPath: 'sub/paper.pdf', zoteroAttachmentKey: 'AK42' })
@@ -546,7 +546,7 @@ describe('UT-053: WatchFolderService move detection (drag-into-subfolder) — v2
     );
 
     // Should have asked canonicalPath to resolve "sub" under the sync root.
-    expect(relativePathToCollectionMock).toHaveBeenCalledWith('sub', { createIfMissing: true });
+    expect(relativePathToCollectionMock).toHaveBeenCalledWith('sub', { createIfMissing: true }, expect.anything());
     expect(movedItem.removeFromCollection).toHaveBeenCalledWith(5);
     expect(movedItem.addToCollection).toHaveBeenCalled();
     expect(movedItem.saveTx).toHaveBeenCalled();
@@ -586,7 +586,7 @@ describe('UT-053: WatchFolderService move detection (drag-into-subfolder) — v2
     expect(movedItem.deleted).toBe(false);
     expect(globalThis.Zotero.Items.getByLibraryAndKeyAsync).not.toHaveBeenCalled();
     expect(globalThis.Services.prompt.alert).not.toHaveBeenCalled();
-    expect(service._trackingStore.update).toHaveBeenCalledWith('/watch/paper.pdf', { state: 'missing' });
+    expect(service._trackingStore.update).toHaveBeenCalledWith('/watch/paper.pdf', { state: 'missing' }, 'legacy');
     expect(service._trackingStore.add).not.toHaveBeenCalled();
   });
 
@@ -629,7 +629,7 @@ describe('UT-053: WatchFolderService move detection (drag-into-subfolder) — v2
     // Can't detect a move without a hash → fall through to the deletion
     // branch, which in Mode 1 just flips state=missing.
     expect(movedItem.deleted).toBe(false);
-    expect(service._trackingStore.update).toHaveBeenCalledWith('/watch/paper.pdf', { state: 'missing' });
+    expect(service._trackingStore.update).toHaveBeenCalledWith('/watch/paper.pdf', { state: 'missing' }, 'legacy');
   });
 
   it('called without allFiles parameter: deletion-only path (Mode 1 marks missing)', async () => {
@@ -640,7 +640,7 @@ describe('UT-053: WatchFolderService move detection (drag-into-subfolder) — v2
     await service._handleExternalDeletions(new Set());
 
     expect(movedItem.deleted).toBe(false);
-    expect(service._trackingStore.update).toHaveBeenCalledWith('/watch/paper.pdf', { state: 'missing' });
+    expect(service._trackingStore.update).toHaveBeenCalledWith('/watch/paper.pdf', { state: 'missing' }, 'legacy');
   });
 });
 
@@ -1180,7 +1180,7 @@ describe('UT-055: WatchFolderService empty-folder pickup (B.4)', () => {
 
     await service._ensureCollectionsForExistingFolders('/watch');
 
-    expect(relativePathToCollectionMock).toHaveBeenCalledWith('Methods', { createIfMissing: true });
+    expect(relativePathToCollectionMock).toHaveBeenCalledWith('Methods', { createIfMissing: true }, expect.anything());
     const record = service._trackingStore.getCollectionRecord('COL_METHODS');
     expect(record).not.toBe(null);
     // Post-#25: localPath is sync-root-relative.
@@ -1236,8 +1236,8 @@ describe('UT-055: WatchFolderService empty-folder pickup (B.4)', () => {
 
     await service._ensureCollectionsForExistingFolders('/watch');
 
-    expect(relativePathToCollectionMock).toHaveBeenCalledWith('Methods', { createIfMissing: true });
-    expect(relativePathToCollectionMock).toHaveBeenCalledWith('Methods/AI', { createIfMissing: true });
+    expect(relativePathToCollectionMock).toHaveBeenCalledWith('Methods', { createIfMissing: true }, expect.anything());
+    expect(relativePathToCollectionMock).toHaveBeenCalledWith('Methods/AI', { createIfMissing: true }, expect.anything());
   });
 
   it('bails silently when sync root is missing', async () => {
@@ -1339,7 +1339,7 @@ describe('UT-090: cascading-trash protection — _handleExternalDeletions', () =
 
     // Shadow tracking was dropped via .remove(localPath), NOT via
     // .removeByAttachmentKey (which would have collapsed both).
-    expect(store.remove).toHaveBeenCalledWith('A2.pdf');
+    expect(store.remove).toHaveBeenCalledWith('A2.pdf', 'legacy');
     expect(store.removeByAttachmentKey).not.toHaveBeenCalled();
     // Zotero attachment must NOT have been trashed.
     expect(globalThis.Zotero.Items.getByLibraryAndKeyAsync).not.toHaveBeenCalled();
@@ -1396,7 +1396,7 @@ describe('UT-090: cascading-trash protection — _handleExternalDeletions', () =
 
     // Attachment NOT trashed; record kept and flipped to conflict-blocked.
     expect(store.removeByAttachmentKey).not.toHaveBeenCalled();
-    expect(store.update).toHaveBeenCalledWith('A.pdf', { state: 'conflict-blocked' });
+    expect(store.update).toHaveBeenCalledWith('A.pdf', { state: 'conflict-blocked' }, 'legacy');
   });
 
   // ── v2.8.2: diskDeleteSync='ask' disposition (prompt before touching Zotero) ──
@@ -1422,7 +1422,7 @@ describe('UT-090: cascading-trash protection — _handleExternalDeletions', () =
     // 'keep' returns before the trash loop — the Zotero item is never trashed
     // (no record removal) and the file record is flipped to MISSING.
     expect(store.removeByAttachmentKey).not.toHaveBeenCalled();
-    expect(store.update).toHaveBeenCalledWith('A.pdf', { state: 'missing' });
+    expect(store.update).toHaveBeenCalledWith('A.pdf', { state: 'missing' }, 'legacy');
   });
 
   it('diskDeleteSync=ask + Move to Trash → item to Bin (deleted=true, not erased)', async () => {

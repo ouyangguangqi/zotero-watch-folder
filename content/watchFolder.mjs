@@ -34,6 +34,8 @@ import {
   getActiveMappings,
   getMappingById,
   synthesizeLegacyMapping,
+  isMultiMappingActive,
+  LEGACY_MAPPING_ID,
 } from './mappings.mjs';
 
 /**
@@ -100,6 +102,21 @@ export class WatchFolderService {
   setSyncCoordinator(coordinator) {
     this._syncCoordinator = coordinator;
     Zotero.debug('[WatchFolder] SyncCoordinator connected');
+  }
+
+  /**
+   * Effective sync mode for a mapping. While the multi-mapping feature is on,
+   * EVERY mapping is import-only (Mode 1) — the per-mapping mirror/delete paths
+   * are deferred, so a multi-folder setup can never trash a file or item. In
+   * single-root mode this returns the configured mode unchanged, so Mode 2/3
+   * behavior is fully preserved for existing installs.
+   * @param {import('./mappings.mjs').MappingContext} [ctx]
+   * @returns {'mode1'|'mode2'|'mode3'}
+   * @private
+   */
+  _effectiveMode(ctx) {
+    if (isMultiMappingActive()) return 'mode1';
+    return (ctx && ctx.mode) || getPref('mode') || 'mode1';
   }
 
   /**
@@ -203,30 +220,37 @@ export class WatchFolderService {
       await this.init();
     }
 
-    const watchPath = getPref('sourcePath');
-    if (!watchPath) {
+    const mappings = getActiveMappings();
+    const configured = mappings.filter(m => m && m.sourcePath);
+    if (configured.length === 0) {
       Zotero.debug('[WatchFolder] No watch path configured');
       return;
     }
 
-    // Verify path exists
-    try {
-      const exists = await IOUtils.exists(watchPath);
-      if (!exists) {
-        Zotero.debug(`[WatchFolder] Watch path does not exist: ${watchPath}`);
+    // Single-root: keep the pre-flight existence check (existing behavior/tests
+    // rely on startWatching being a no-op when the sole path doesn't exist). In
+    // multi mode each mapping's folder is verified per scan cycle instead
+    // (scanFolderRecursive returns [] for a missing/unreachable root).
+    if (!isMultiMappingActive() && configured.length === 1) {
+      const watchPath = configured[0].sourcePath;
+      try {
+        const exists = await IOUtils.exists(watchPath);
+        if (!exists) {
+          Zotero.debug(`[WatchFolder] Watch path does not exist: ${watchPath}`);
+          return;
+        }
+      } catch (e) {
+        Zotero.logError(e);
+        Zotero.debug(`[WatchFolder] Error checking watch path: ${e.message}`);
         return;
       }
-    } catch (e) {
-      Zotero.logError(e);
-      Zotero.debug(`[WatchFolder] Error checking watch path: ${e.message}`);
-      return;
     }
 
     this._isWatching = true;
     this._emptyScans = 0;
     this._currentInterval = (getPref('pollInterval') || 5) * 1000;
 
-    Zotero.debug(`[WatchFolder] Started watching: ${watchPath}`);
+    Zotero.debug(`[WatchFolder] Started watching ${configured.length} mapping(s)`);
 
     // Run initial scan immediately
     await this._scan();
@@ -516,7 +540,9 @@ export class WatchFolderService {
    *   ("" for files at the root), used to resolve the target collection.
    * @returns {Promise<void>}
    */
-  async _processNewFile(filePath, relativeDir = '') {
+  async _processNewFile(filePath, relativeDir = '', ctx) {
+    if (!ctx) ctx = synthesizeLegacyMapping();
+    const mappingId = ctx.id;
     this._processingFiles.add(filePath);
 
     try {
@@ -533,7 +559,7 @@ export class WatchFolderService {
       // Bails early if the sync root isn't configured or doesn't resolve.
       let targetCollection;
       try {
-        targetCollection = await relativePathToCollection(relativeDir, { createIfMissing: true });
+        targetCollection = await relativePathToCollection(relativeDir, { createIfMissing: true }, ctx);
       } catch (e) {
         if (e instanceof SyncRootMissingError) {
           Zotero.logError(`[WatchFolder] Sync root not found — pausing import: ${e.message}`);
@@ -556,8 +582,8 @@ export class WatchFolderService {
       // records, B2 folder-rename detection has nothing to compare
       // against on subsequent scans. (Unfiled has no path → nothing to ensure.)
       if (this._trackingStore && relativeDir !== '' && !isUnfiled) {
-        const watchPath = getPref('sourcePath') || '';
-        await this._ensureCollectionRecordsForPath(relativeDir, targetCollection, watchPath);
+        const watchPath = ctx.sourcePath || '';
+        await this._ensureCollectionRecordsForPath(relativeDir, targetCollection, watchPath, ctx);
       }
 
       // Step 3: Hash + dedup pre-check via tracking store.
@@ -577,7 +603,7 @@ export class WatchFolderService {
         const tombstone = this._trackingStore.findTombstoneByHash(hash);
         if (tombstone && tombstone.zoteroAttachmentKey && tombstone.deletedFrom === 'zotero') {
           try {
-            const syncRoot = await resolveSyncRoot().catch(() => null);
+            const syncRoot = await resolveSyncRoot(ctx).catch(() => null);
             const libraryID = syncRoot?.libraryID ?? Zotero.Libraries.userLibraryID;
             const attachment = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, tombstone.zoteroAttachmentKey);
             if (attachment) {
@@ -590,9 +616,10 @@ export class WatchFolderService {
                   Zotero.debug(`[WatchFolder] Tombstone re-link: failed to un-trash ${tombstone.zoteroAttachmentKey}: ${e?.message ?? e}`);
                 }
               }
-              const watchPath = getPref('sourcePath') || '';
+              const watchPath = ctx.sourcePath || '';
               const relFile = this._toRelativeForStore(filePath, watchPath);
               this._trackingStore.add(createFileRecord({
+                mappingId,
                 localPath: relFile,
                 canonicalLocalPath: relFile,
                 lastSyncedHash: hash,
@@ -625,9 +652,10 @@ export class WatchFolderService {
                     parentItemID: parent.id,
                   });
                   if (newAttachment && newAttachment.key) {
-                    const watchPath = getPref('sourcePath') || '';
+                    const watchPath = ctx.sourcePath || '';
                     const relFile = this._toRelativeForStore(filePath, watchPath);
                     this._trackingStore.add(createFileRecord({
+                      mappingId,
                       localPath: relFile,
                       canonicalLocalPath: relFile,
                       lastSyncedHash: hash,
@@ -664,7 +692,7 @@ export class WatchFolderService {
         const existingByHash = this._trackingStore.findByHash(hash);
         if (existingByHash) {
           Zotero.debug(`[WatchFolder] File already tracked by hash: ${filePath}`);
-          const watchPath = getPref('sourcePath') || '';
+          const watchPath = ctx.sourcePath || '';
           const relFile = this._toRelativeForStore(filePath, watchPath);
           // If the existing record already represents THIS file (same
           // resolved path), skip the duplicate insert (#25 dedup).
@@ -677,6 +705,7 @@ export class WatchFolderService {
           // SAME attachment but with a different localPath. canonicalLocalPath
           // stays on the original location (canonical-path rule).
           this._trackingStore.add(createFileRecord({
+            mappingId,
             localPath: relFile,
             canonicalLocalPath: existingByHash.canonicalLocalPath,
             lastSyncedHash: hash,
@@ -756,7 +785,7 @@ export class WatchFolderService {
                   }
                 }
                 if (attachment) {
-                  const watchPath = getPref('sourcePath') || '';
+                  const watchPath = ctx.sourcePath || '';
                   const relFile = this._toRelativeForStore(filePath, watchPath);
                   // Don't double-track: if a record for this attachment
                   // at this exact path already exists, skip the insert.
@@ -766,6 +795,7 @@ export class WatchFolderService {
                     return;
                   }
                   this._trackingStore.add(createFileRecord({
+                    mappingId,
                     localPath: relFile,
                     canonicalLocalPath: relFile,
                     lastSyncedHash: hash,
@@ -816,7 +846,7 @@ export class WatchFolderService {
       // the pure `stored` strategy. `stored_plus_mirror` must keep the
       // watch-folder copy as the mirror; `linked_watch_folder` IS the
       // watch-folder file Zotero now links to — never move/delete it.
-      const storageStrategy = getStorageStrategy();
+      const storageStrategy = getStorageStrategy(isMultiMappingActive() ? ctx.pdfStorageStrategy : undefined);
       if (storageStrategy === STRATEGY.STORED) {
         try {
           postImportResult = await handlePostImportAction(filePath);
@@ -832,9 +862,10 @@ export class WatchFolderService {
       const finalPath = postImportResult.finalPath ?? filePath;
       const wasDeleted = postImportResult.action === 'delete';
       if (this._trackingStore) {
-        const watchPath = getPref('sourcePath') || '';
+        const watchPath = ctx.sourcePath || '';
         const relFinal = this._toRelativeForStore(finalPath, watchPath);
         this._trackingStore.add(createFileRecord({
+          mappingId,
           localPath: relFinal,
           canonicalLocalPath: relFinal,
           lastSyncedHash: hash,
@@ -889,13 +920,13 @@ export class WatchFolderService {
       // Step 6: Queue for metadata retrieval if enabled.
       const autoRetrieveMetadata = getPref('autoRetrieveMetadata');
       if (autoRetrieveMetadata !== false && this._metadataRetriever) {
-        const watchPathForCallback = getPref('sourcePath') || '';
+        const watchPathForCallback = ctx.sourcePath || '';
         const finalRelKey = this._toRelativeForStore(finalPath, watchPathForCallback);
         this._metadataRetriever.queueItem(itemID, async (success, completedItemID) => {
           if (this._trackingStore) {
             // Use the sync-root-relative key matching what _processNewFile
             // just wrote (#25 migration).
-            this._trackingStore.update(finalRelKey, { metadataRetrieved: success });
+            this._trackingStore.update(finalRelKey, { metadataRetrieved: success }, mappingId);
           }
           Zotero.debug(`[WatchFolder] Metadata retrieval ${success ? 'completed' : 'failed'} for item ${completedItemID}`);
 
@@ -913,7 +944,7 @@ export class WatchFolderService {
                 if (this._trackingStore && attachmentItem.parentItem) {
                   this._trackingStore.update(finalRelKey, {
                     zoteroItemKey: attachmentItem.parentItem.key,
-                  });
+                  }, mappingId);
                 }
                 await stampHashWhenPossible(attachmentItem);
               }
@@ -930,7 +961,7 @@ export class WatchFolderService {
                 if (renameResult.success && renameResult.oldName !== renameResult.newName) {
                   Zotero.debug(`[WatchFolder] Renamed: "${renameResult.oldName}" → "${renameResult.newName}"`);
                   if (this._trackingStore) {
-                    this._trackingStore.update(finalRelKey, { renamed: true });
+                    this._trackingStore.update(finalRelKey, { renamed: true }, mappingId);
                   }
                 }
               }
@@ -962,7 +993,8 @@ export class WatchFolderService {
    * @param {string} relativeDir - Forward-slash relative path, e.g. "Methods/AI".
    * @param {object} leafCollection - The Zotero.Collection at the leaf of relativeDir.
    */
-  async _ensureCollectionRecordsForPath(relativeDir, leafCollection, watchPath) {
+  async _ensureCollectionRecordsForPath(relativeDir, leafCollection, watchPath, ctx) {
+    const mappingId = ctx && ctx.id ? ctx.id : undefined;
     const segments = relativeDir.split('/').filter(s => s !== '');
     if (segments.length === 0) return;
 
@@ -995,6 +1027,7 @@ export class WatchFolderService {
         }
       }
       this._trackingStore.add(createCollectionRecord({
+        mappingId,
         localPath: relPath,
         zoteroCollectionKey: collection.key,
         parentCollectionKey: parentKey,
@@ -1045,18 +1078,18 @@ export class WatchFolderService {
    * @private
    * @param {string} watchPath
    */
-  async _ensureCollectionsForExistingFolders(watchPath) {
+  async _ensureCollectionsForExistingFolders(watchPath, ctx) {
     if (!this._trackingStore || !watchPath) return;
+    if (!ctx) ctx = synthesizeLegacyMapping();
     const dirs = await this._listSubdirectories(watchPath);
     if (dirs.length === 0) return;
 
     // Build the tracked-set in ABSOLUTE form for comparison with the
-    // disk `absDir`. CollectionRecord.localPath is now relative
-    // (post-#25 migration), so resolve each through _resolveTrackedAbs;
-    // legacy absolute records still match because the resolver is
-    // idempotent.
+    // disk `absDir`. Scoped to THIS mapping's collection records so another
+    // mapping's relative paths aren't resolved against the wrong watch root.
     const tracked = new Set(
       this._trackingStore.getAllOfType('collection')
+        .filter(r => (r.mappingId || LEGACY_MAPPING_ID) === ctx.id)
         .map(r => this._resolveTrackedAbs(r.localPath, watchPath)),
     );
 
@@ -1065,9 +1098,9 @@ export class WatchFolderService {
       const relDir = relativePath(absDir, watchPath);
       if (relDir == null || relDir === '') continue;
       try {
-        const col = await relativePathToCollection(relDir, { createIfMissing: true });
+        const col = await relativePathToCollection(relDir, { createIfMissing: true }, ctx);
         if (col) {
-          await this._ensureCollectionRecordsForPath(relDir, col, watchPath);
+          await this._ensureCollectionRecordsForPath(relDir, col, watchPath, ctx);
           // tracked.add(absDir) — refresh local set so subsequent siblings
           // don't double-create. _ensureCollectionRecordsForPath also
           // inserts the record into the store, so getAllOfType would
@@ -1110,9 +1143,12 @@ export class WatchFolderService {
    * @param {Array<{path: string}>} scannedFiles
    * @param {string} watchPath
    */
-  async _detectFolderRenames(scannedFiles, watchPath) {
+  async _detectFolderRenames(scannedFiles, watchPath, ctx) {
     if (!this._trackingStore || !watchPath) return;
-    const rawRecords = this._trackingStore.getAllOfType('collection');
+    if (!ctx) ctx = synthesizeLegacyMapping();
+    // Scope to THIS mapping's collection records — another mapping's records
+    // resolve against a different watch root and must not participate here.
+    const rawRecords = this._trackingStore.getAllOfType('collection').filter(r => (r.mappingId || LEGACY_MAPPING_ID) === ctx.id);
     if (rawRecords.length === 0) return;
 
     // Normalize collection records to ABSOLUTE-path form for this
@@ -1211,7 +1247,7 @@ export class WatchFolderService {
     // Computed once up front so the per-orphan 1:1 guard sees an accurate
     // orphan count regardless of loop order.
     const allTrackedFileAbs = this._trackingStore.getAllOfType('file')
-      .filter(f => f.lastSyncedHash)
+      .filter(f => f.lastSyncedHash && (f.mappingId || LEGACY_MAPPING_ID) === ctx.id)
       .map(f => this._resolveTrackedAbs(f.localPath, watchPath));
     const missingHasTrackedFiles = (absPath) => {
       const prefix = absPath + '/';
@@ -1256,7 +1292,7 @@ export class WatchFolderService {
       // Re-fetch tracked files each iteration — earlier rename sweeps may
       // have rewritten paths. Resolve each file's localPath to absolute
       // for comparison (post-#25 records are sync-root-relative).
-      const trackedFilesNow = this._trackingStore.getAllOfType('file');
+      const trackedFilesNow = this._trackingStore.getAllOfType('file').filter(f => (f.mappingId || LEGACY_MAPPING_ID) === ctx.id);
       const trackedShape = new Map(); // hash → tail under oldPath
       for (const f of trackedFilesNow) {
         if (!f.lastSyncedHash) continue;
@@ -1279,7 +1315,7 @@ export class WatchFolderService {
             && orphans[0].zoteroCollectionKey === collRecord.zoteroCollectionKey) {
           const target = newEmpties[0];
           Zotero.debug(`[WatchFolder] Empty-folder rename detected (1:1): ${oldPath} → ${target}`);
-          await this._renameTrackedCollection(collRecord, target);
+          await this._renameTrackedCollection(collRecord, target, ctx);
         } else {
           Zotero.debug(`[WatchFolder] Folder ${oldPath} missing but no tracked file hashes under it — skip (empty-folder match ambiguous: ${orphans.length} orphan(s), ${newEmpties.length} new empty dir(s))`);
         }
@@ -1288,6 +1324,7 @@ export class WatchFolderService {
 
       const trackedDirs = new Set(
         this._trackingStore.getAllOfType('collection')
+          .filter(r => (r.mappingId || LEGACY_MAPPING_ID) === ctx.id)
           .map(r => this._resolveTrackedAbs(r.localPath, watchPath)),
       );
       const candidateDirs = [...onDiskDirs].filter(d =>
@@ -1315,7 +1352,7 @@ export class WatchFolderService {
 
       if (best && bestScore >= 1) {
         Zotero.debug(`[WatchFolder] Folder rename detected: ${oldPath} → ${best} (matched files=${bestScore})`);
-        await this._renameTrackedCollection(collRecord, best);
+        await this._renameTrackedCollection(collRecord, best, ctx);
       }
     }
 
@@ -1329,18 +1366,19 @@ export class WatchFolderService {
    *
    * @private
    */
-  async _renameTrackedCollection(oldRecord, newPath) {
+  async _renameTrackedCollection(oldRecord, newPath, ctx) {
     // oldRecord may carry _absLocalPath (set by _detectFolderRenames'
     // normalization pass) or raw localPath that's relative or absolute.
     // newPath is the new absolute disk path of the renamed dir.
-    const watchPath = getPref('sourcePath') || '';
+    if (!ctx) ctx = synthesizeLegacyMapping();
+    const watchPath = ctx.sourcePath || '';
     const oldAbs = oldRecord._absLocalPath
       ?? this._resolveTrackedAbs(oldRecord.localPath, watchPath);
     const newAbs = newPath;
     const newRel = this._toRelativeForStore(newAbs, watchPath);
     const newName = newPath.split('/').pop();
     try {
-      const syncRoot = await resolveSyncRoot().catch(() => null);
+      const syncRoot = await resolveSyncRoot(ctx).catch(() => null);
       const libraryID = syncRoot?.libraryID ?? Zotero.Libraries.userLibraryID;
       const collection = await Zotero.Collections.getByLibraryAndKeyAsync(
         libraryID, oldRecord.zoteroCollectionKey);
@@ -1370,7 +1408,7 @@ export class WatchFolderService {
     const oldPrefix = oldAbs + '/';
     const newPrefix = newAbs + '/';
 
-    const files = this._trackingStore.getAllOfType('file').slice();
+    const files = this._trackingStore.getAllOfType('file').slice().filter(f => (f.mappingId || LEGACY_MAPPING_ID) === ctx.id);
     for (const f of files) {
       const fAbs = this._resolveTrackedAbs(f.localPath, watchPath);
       let newLocalAbs = null;
@@ -1379,11 +1417,11 @@ export class WatchFolderService {
       else continue;
       const newLocalRel = this._toRelativeForStore(newLocalAbs, watchPath);
       const updated = { ...f, localPath: newLocalRel, canonicalLocalPath: newLocalRel };
-      this._trackingStore.remove(f.localPath);
+      this._trackingStore.remove(f.localPath, f.mappingId);
       this._trackingStore.add(updated);
     }
 
-    const cols = this._trackingStore.getAllOfType('collection').slice();
+    const cols = this._trackingStore.getAllOfType('collection').slice().filter(c => (c.mappingId || LEGACY_MAPPING_ID) === ctx.id);
     for (const c of cols) {
       if (c.zoteroCollectionKey === oldRecord.zoteroCollectionKey) continue; // already handled
       const cAbs = this._resolveTrackedAbs(c.localPath, watchPath);
@@ -1559,7 +1597,7 @@ export class WatchFolderService {
         case 'trash': {
           // Mode 1 never propagates Zotero deletions back to disk.
           // v2.1 / v2.2 reactivate this path with explicit safety nets.
-          const mode = getPref('mode') || 'mode1';
+          const mode = isMultiMappingActive() ? 'mode1' : (getPref('mode') || 'mode1');
           if (mode === 'mode1') {
             Zotero.debug(`[WatchFolder] Mode 1: ignoring trash event for items ${ids.join(', ')}`);
             break;
@@ -1575,7 +1613,7 @@ export class WatchFolderService {
           // file from plugin trash if available. Zotero's notifier
           // fires 'modify' for trash + untrash both — distinguish via
           // the current `deleted` state and the tombstone presence.
-          const mode = getPref('mode') || 'mode1';
+          const mode = isMultiMappingActive() ? 'mode1' : (getPref('mode') || 'mode1');
           if (mode === 'mode1') break;
           if (!this._trackingStore) break;
           // Cheap pre-filter: only do restore work when we actually
@@ -1622,7 +1660,7 @@ export class WatchFolderService {
    */
   async _handleZoteroTrash(ids) {
     if (!this._trackingStore || !ids || ids.length === 0) return;
-    const syncMode = getPref('mode') || 'mode1';
+    const syncMode = isMultiMappingActive() ? 'mode1' : (getPref('mode') || 'mode1');
     if (syncMode === 'mode1') return; // defense in depth
 
     const watchPath = getPref('sourcePath') || '';
@@ -2262,25 +2300,27 @@ export class WatchFolderService {
    *
    * @param {Set<string>} diskPaths - Paths currently present in the watch folder
    */
-  async _handleExternalDeletions(diskPaths, allFiles = null) {
+  async _handleExternalDeletions(diskPaths, allFiles = null, ctx) {
     if (!this._trackingStore) return;
+    if (!ctx) ctx = synthesizeLegacyMapping();
     // `diskDeleteSync`: 'never' → never propagate (early-out); 'auto' → silently
     // trash; 'ask' (default) → prompt before touching Zotero (resolved below,
     // once we know the affected file list).
     if ((getPref('diskDeleteSync') || 'ask') === 'never') return;
 
-    // Whole-mount sanity check: if the watch root itself is unreachable
+    // Whole-mount sanity check: if THIS mapping's watch root is unreachable
     // (USB unplugged, network share gone, cloud client logged out), every
-    // tracked file would naively look "missing". Pause sync globally
-    // instead of mass-tagging.
-    const watchPath = getPref('sourcePath') || '';
+    // tracked file under it would naively look "missing". Pause just this
+    // mapping's records instead of mass-tagging.
+    const watchPath = ctx.sourcePath || '';
     if (watchPath) {
       const rootAvailable = await isWatchRootAvailable(watchPath);
       if (!rootAvailable) {
-        Zotero.debug('[WatchFolder] Watch root unavailable — pausing external-deletion scan');
+        Zotero.debug(`[WatchFolder] Watch root unavailable (mapping ${ctx.id}) — pausing external-deletion scan`);
         for (const r of this._trackingStore.getAllOfType('file')) {
+          if ((r.mappingId || LEGACY_MAPPING_ID) !== ctx.id) continue;
           if (r.state !== STATE.PAUSED) {
-            this._trackingStore.update(r.localPath, { state: STATE.PAUSED });
+            this._trackingStore.update(r.localPath, { state: STATE.PAUSED }, ctx.id);
           }
         }
         try { await this._trackingStore.save(); } catch (_) {}
@@ -2288,9 +2328,10 @@ export class WatchFolderService {
       }
     }
 
-    // v2 schema: enumerate FILE records only (collection + tombstone
-    // records have their own paths and are handled elsewhere).
-    const records = this._trackingStore.getAllOfType('file');
+    // v2 schema: enumerate FILE records for THIS mapping only (a per-mapping
+    // scan's diskPaths only contains this mapping's files — treating another
+    // mapping's records as "missing" here would be a cross-mapping deletion).
+    const records = this._trackingStore.getAllOfType('file').filter(r => (r.mappingId || LEGACY_MAPPING_ID) === ctx.id);
     const missing = [];
 
     for (const record of records) {
@@ -2375,7 +2416,7 @@ export class WatchFolderService {
 
     if (moves.length > 0) {
       Zotero.debug(`[WatchFolder] Detected ${moves.length} file move(s)`);
-      await this._handleFileMoves(moves);
+      await this._handleFileMoves(moves, ctx);
     }
 
     if (trulyMissing.length === 0) return;
@@ -2394,7 +2435,7 @@ export class WatchFolderService {
           || classification === MISSING_CLASSIFICATION.CLOUD_PLACEHOLDER) {
         const newState = STATE_FOR_CLASSIFICATION[classification];
         if (record.state !== newState) {
-          this._trackingStore.update(record.localPath, { state: newState });
+          this._trackingStore.update(record.localPath, { state: newState }, ctx.id);
         }
         continue;
       }
@@ -2415,10 +2456,10 @@ export class WatchFolderService {
     // a warningSink entry so the user sees the event (bug #33 fix —
     // previously the Mode-3 modal alert fired in Mode 2 too, blocking
     // the bridge and creating modal popups for every deleted file).
-    const mode = getPref('mode') || 'mode1';
+    const mode = this._effectiveMode(ctx);
     if (mode !== 'mode3') {
       for (const record of stillMissing) {
-        this._trackingStore.update(record.localPath, { state: STATE.MISSING });
+        this._trackingStore.update(record.localPath, { state: STATE.MISSING }, ctx.id);
         if (mode === 'mode2') {
           try {
             reportWarning({
@@ -2444,9 +2485,9 @@ export class WatchFolderService {
     // blast-radius acknowledgement before propagating ANY external deletion to
     // Zotero. Fail-closed (no UI → refuse). Below it, the per-batch bulk prompt
     // only fires above the threshold, so this covers single/sub-threshold cases.
-    if (stillMissing.length > 0 && !(await confirmFirstLibraryDelete({ scopeMode: getScopeMode() }))) {
+    if (stillMissing.length > 0 && !(await confirmFirstLibraryDelete({ scopeMode: getScopeMode(ctx) }))) {
       for (const record of stillMissing) {
-        this._trackingStore.update(record.localPath, { state: STATE.MISSING });
+        this._trackingStore.update(record.localPath, { state: STATE.MISSING }, ctx.id);
       }
       try { await this._trackingStore.save(); } catch (_) {}
       Zotero.debug(`[WatchFolder] _handleExternalDeletions: ${stillMissing.length} propagation(s) blocked — library-scale deletion not acknowledged; marked missing instead`);
@@ -2468,7 +2509,7 @@ export class WatchFolderService {
       userConfirmed = true;
       if (choice === 'keep') {
         for (const record of stillMissing) {
-          this._trackingStore.update(record.localPath, { state: STATE.MISSING });
+          this._trackingStore.update(record.localPath, { state: STATE.MISSING }, ctx.id);
         }
         try { await this._trackingStore.save(); } catch (_) {}
         Zotero.debug(`[WatchFolder] _handleExternalDeletions: user chose KEEP for ${stillMissing.length} deleted file(s) — Zotero items untouched, marked missing`);
@@ -2499,7 +2540,7 @@ export class WatchFolderService {
           // tracking flips to MISSING so we don't re-detect, but the
           // Zotero side stays intact and the user can resolve manually.
           for (const record of stillMissing) {
-            this._trackingStore.update(record.localPath, { state: STATE.MISSING });
+            this._trackingStore.update(record.localPath, { state: STATE.MISSING }, ctx.id);
             try {
               reportWarning({
                 category: WARNING_CATEGORY.MISSING_FILE,
@@ -2539,13 +2580,13 @@ export class WatchFolderService {
           const canonExists = await IOUtils.exists(canonAbs).catch(() => false);
           if (canonExists) {
             Zotero.debug(`[WatchFolder] Cascading-trash guard: shadow ${record.localPath} missing but canonical ${canonical.localPath} still on disk — dropping shadow only`);
-            this._trackingStore.remove(record.localPath);
+            this._trackingStore.remove(record.localPath, ctx.id);
             continue;
           }
         }
       }
       try {
-        const syncRoot = await resolveSyncRoot().catch(() => null);
+        const syncRoot = await resolveSyncRoot(ctx).catch(() => null);
         const libraryID = syncRoot?.libraryID ?? Zotero.Libraries.userLibraryID;
         const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, record.zoteroAttachmentKey);
         if (!item) {
@@ -2560,7 +2601,7 @@ export class WatchFolderService {
         // last saw. The record is kept (CONFLICT_BLOCKED) for user resolution.
         const fresh = await canSafelyTrashZoteroAttachment(record, item);
         if (!fresh.ok) {
-          this._trackingStore.update(record.localPath, { state: STATE.CONFLICT_BLOCKED });
+          this._trackingStore.update(record.localPath, { state: STATE.CONFLICT_BLOCKED }, ctx.id);
           try {
             reportWarning({
               category: WARNING_CATEGORY.CONFLICT_BLOCKED,
@@ -2735,9 +2776,10 @@ export class WatchFolderService {
    *
    * @param {{record: TrackingRecord, newPath: string}[]} moves
    */
-  async _handleFileMoves(moves) {
+  async _handleFileMoves(moves, ctx) {
     if (!moves || moves.length === 0) return;
-    const watchPath = getPref('sourcePath') || '';
+    if (!ctx) ctx = synthesizeLegacyMapping();
+    const watchPath = ctx.sourcePath || '';
 
     // Helper: compute the sync-root-relative directory for a file path.
     // Returns "" if the file is at the watch-folder root.
@@ -2756,14 +2798,14 @@ export class WatchFolderService {
       Zotero.debug(`[WatchFolder] Move: relativeDir "${oldRel}" → "${newRel}"`);
 
       try {
-        const syncRoot = await resolveSyncRoot().catch(() => null);
+        const syncRoot = await resolveSyncRoot(ctx).catch(() => null);
         const libraryID = syncRoot?.libraryID ?? Zotero.Libraries.userLibraryID;
         const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, record.zoteroAttachmentKey);
 
         if (item && !item.deleted) {
           if (oldRel !== newRel && newRel != null) {
             // Resolve / create the new auto-mapped collection under the sync root.
-            const newCollection = await relativePathToCollection(newRel, { createIfMissing: true });
+            const newCollection = await relativePathToCollection(newRel, { createIfMissing: true }, ctx);
             // Library scope: a move UP TO THE ROOT yields newRel '' →
             // relativePathToCollection returns the truthy UNFILED sentinel (no
             // .id/.key). That means "make the item Unfiled": drop the old
@@ -2774,7 +2816,7 @@ export class WatchFolderService {
               // Remove from the OLD auto-mapped collection if currently a
               // member; preserve manually-added collection memberships.
               const oldCollection = (oldRel != null)
-                ? await relativePathToCollection(oldRel, { createIfMissing: false }).catch(() => null)
+                ? await relativePathToCollection(oldRel, { createIfMissing: false }, ctx).catch(() => null)
                 : null;
               const currentColIDs = item.getCollections ? item.getCollections() : [];
               if (oldCollection && oldCollection !== UNFILED && currentColIDs.includes(oldCollection.id)) {
@@ -2799,7 +2841,7 @@ export class WatchFolderService {
         if (newRel == null) {
           newCanonicalCollectionKey = record.canonicalCollectionKey;
         } else {
-          const resolved = await relativePathToCollection(newRel, { createIfMissing: false }).catch(() => null);
+          const resolved = await relativePathToCollection(newRel, { createIfMissing: false }, ctx).catch(() => null);
           // Library scope: UNFILED (move to root) → canonical key is null
           // (Unfiled), NOT a fallback to the stale old key. null/unresolved with
           // a non-root path → keep the prior key (transient resolve miss).
@@ -2810,7 +2852,7 @@ export class WatchFolderService {
           }
         }
         const newRelLocal = this._toRelativeForStore(newPath, watchPath);
-        this._trackingStore.remove(record.localPath);
+        this._trackingStore.remove(record.localPath, ctx.id);
         this._trackingStore.add(createFileRecord({
           ...record,
           localPath: newRelLocal,

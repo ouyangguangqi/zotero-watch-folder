@@ -92,6 +92,18 @@ export function synthesizeLegacyMapping() {
 }
 
 /**
+ * Whether the multi-mapping feature is switched on. While this is true the
+ * runtime treats every mapping as import-only (Mode 1) — the mirror/delete
+ * (Mode 2/3) paths per mapping are deferred to a later hardening pass, so a
+ * multi-folder setup can never propagate a deletion. Single-root installs
+ * (gate off) keep full Mode 2/3 behavior.
+ * @returns {boolean}
+ */
+export function isMultiMappingActive() {
+  return getPref('watchMappingsMulti') === true;
+}
+
+/**
  * The active set of mappings. The ordering is the persisted order.
  *
  * Returns a single synthesized-legacy context when the feature is off OR when
