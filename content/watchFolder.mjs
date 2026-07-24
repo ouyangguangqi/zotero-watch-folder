@@ -30,6 +30,11 @@ import {
   MISSING_CLASSIFICATION,
   STATE_FOR_CLASSIFICATION,
 } from './fileMissing.mjs';
+import {
+  getActiveMappings,
+  getMappingById,
+  synthesizeLegacyMapping,
+} from './mappings.mjs';
 
 /**
  * Main service class for watch folder functionality
@@ -342,147 +347,36 @@ export class WatchFolderService {
     this._scanInProgress = true;
 
     try {
-      const watchPath = getPref('sourcePath');
-      if (!watchPath) {
-        return;
-      }
-
-      // Scan for files recursively
-      const files = await scanFolderRecursive(watchPath);
-
-      // ── Detect folder renames BEFORE per-file logic ──────────────────
-      // If the user renamed a subfolder on disk, rename the corresponding
-      // Zotero subcollection (same key, new name) and update descendant
-      // tracking records so per-file move detection sees a consistent
-      // state on the very same scan.
-      try {
-        await this._detectFolderRenames(files, watchPath);
-      } catch (e) {
-        Zotero.debug(`[WatchFolder] Folder-rename detection failed: ${e.message}`);
-      }
-
-      // ── B.4 / EF.1 — empty-folder pickup ─────────────────────────────
-      // Files imported into a subfolder trigger subcollection creation
-      // as a side effect of canonicalPath.relativePathToCollection. But
-      // a user who creates an empty subfolder (or a subfolder with only
-      // skipped/ignored files) expects an empty Zotero subcollection
-      // too. Walk the disk dirs and create collections for any not yet
-      // tracked.
-      try {
-        await this._ensureCollectionsForExistingFolders(watchPath);
-      } catch (e) {
-        Zotero.debug(`[WatchFolder] Empty-folder pickup failed: ${e.message}`);
-      }
-
-      // ── A2 — folderEventDetector hook ────────────────────────────────
-      // Bridge the scan cycle into the v2.1 sync pipeline. Gated on
-      // coordinator.isRunning() so Mode 1 doesn't pay the recursive
-      // _listSubdirectories cost every poll interval (review fix B7).
-      // Runs AFTER folder-rename and empty-folder pickup so the
-      // disk-side view is settled.
-      if (this._syncCoordinator
-          && typeof this._syncCoordinator.isRunning === 'function'
-          && this._syncCoordinator.isRunning()) {
+      // Multi-mapping: scan each active (folder → target) mapping SERIALLY so
+      // the single tracking store never interleaves writes across mappings. In
+      // single-root mode getActiveMappings() returns one synthesized legacy
+      // mapping, so this is byte-identical to the pre-feature behavior.
+      let totalNew = 0;
+      for (const ctx of getActiveMappings()) {
+        if (!ctx || !ctx.sourcePath) continue;
         try {
-          // SYNC-1: never run the folder-deletion pass when the watch root
-          // is unreachable (transient unmount / disconnected drive). On an
-          // unavailable root the on-disk dir set collapses and every tracked
-          // folder would look deleted → mass-trash. Gate behind the same
-          // availability check used by _handleExternalDeletions.
-          const rootAvailable = await isWatchRootAvailable(watchPath);
-          if (!rootAvailable) {
-            Zotero.debug('[WatchFolder] Watch root unavailable — skipping folder-deletion scan');
-          } else {
-            const onDiskAbsDirs = new Set([watchPath, ...(await this._listSubdirectories(watchPath))]);
-            await this._syncCoordinator.notifyScanCycle({
-              scannedFiles: files,
-              onDiskAbsDirs,
-              watchRoot: watchPath,
-            });
-          }
+          totalNew += await this._scanMapping(ctx);
         } catch (e) {
-          Zotero.debug(`[WatchFolder] SyncCoordinator scan-cycle notify failed: ${e.message}`);
+          Zotero.logError(`[WatchFolder] scan cycle for mapping ${ctx.id} failed: ${e && e.message ? e.message : e}`);
         }
       }
 
-      // Detect externally-deleted files vs file-moves. A "move" is when a
-      // tracked file's path disappears AND an untracked file with the same
-      // content hash appears elsewhere — common case is the user
-      // reorganising the watch folder by dragging a file into a subfolder.
-      // Moves update the tracking record + move the Zotero item to the new
-      // subfolder's collection without ever sending it to the bin.
-      try {
-        const diskPaths = new Set(files.map(f => f.path));
-        await this._handleExternalDeletions(diskPaths, files);
-      } catch (e) {
-        Zotero.debug(`[WatchFolder] External-deletion scan failed: ${e.message}`);
-      }
-
-      // Filter out already tracked and currently processing files
-      const newFiles = [];
-      for (const fileInfo of files) {
-        const filePath = fileInfo.path;
-
-        // Skip if currently being processed
-        if (this._processingFiles.has(filePath)) {
-          continue;
-        }
-
-        // Skip if already tracked. Check BOTH the absolute and the
-        // sync-root-relative form — v2 spec records use relative paths,
-        // but legacy writers in this module sometimes wrote absolute.
-        // Without the relative check, baseline-written records (which
-        // are properly relative) would be missed and the dedup-skip
-        // path would insert a duplicate at the absolute key (#25).
-        if (this._trackingStore) {
-          if (this._trackingStore.hasPath(filePath)) continue;
-          const relForLookup = relativePath(filePath, watchPath);
-          if (relForLookup != null && this._trackingStore.hasPath(relForLookup)) {
-            continue;
-          }
-        }
-
-        // Compute the sync-root-relative directory for this file. The sync
-        // root collection itself maps to "" (the watch-folder root). A file
-        // in a subfolder yields its relative directory, e.g. "Methods/AI".
-        const rel = relativePath(filePath, watchPath); // null if not under watch
-        let relativeDir = '';
-        if (rel != null && rel !== '') {
-          const parts = rel.split('/');
-          parts.pop(); // drop filename
-          relativeDir = parts.join('/');
-        }
-        Zotero.debug(`[WatchFolder] ${filePath} → sync-root dir "${relativeDir}"`);
-        newFiles.push({ path: filePath, relativeDir });
-      }
-
-      if (newFiles.length > 0) {
-        Zotero.debug(`[WatchFolder] Found ${newFiles.length} new file(s)`);
-
-        // Reset adaptive polling when files found
+      // Adaptive polling is per-service — driven by the AGGREGATE new-file
+      // count across all mappings this cycle.
+      if (totalNew > 0) {
         this._emptyScans = 0;
         this._currentInterval = (getPref('pollInterval') || 5) * 1000;
-
-        // Process new files
-        for (const fileObj of newFiles) {
-          await this._processNewFile(fileObj.path, fileObj.relativeDir);
-        }
       } else {
-        // Increment empty scan counter for adaptive polling
         this._emptyScans++;
-
-        // After 10 consecutive empty scans, increase interval (up to 2x)
         if (this._emptyScans >= 10) {
           const baseInterval = (getPref('pollInterval') || 5) * 1000;
           const maxInterval = baseInterval * 2;
-
           if (this._currentInterval < maxInterval) {
             this._currentInterval = Math.min(this._currentInterval * 1.2, maxInterval);
             Zotero.debug(`[WatchFolder] Increased poll interval to ${this._currentInterval}ms`);
           }
         }
       }
-
     } catch (e) {
       Zotero.logError(e);
       Zotero.debug(`[WatchFolder] Scan error: ${e.message}`);
@@ -500,6 +394,115 @@ export class WatchFolderService {
       }
       this._scanInProgress = false;
     }
+  }
+
+  /**
+   * Scan a single (folder → target) mapping. All watch-root / scope reads come
+   * from `ctx`, and every tracking mutation is scoped to `ctx.id`, so mappings
+   * never cross-contaminate. Returns the number of new files processed this
+   * cycle (fed into the caller's aggregate adaptive-polling counter).
+   *
+   * @param {import('./mappings.mjs').MappingContext} ctx
+   * @returns {Promise<number>}
+   * @private
+   */
+  async _scanMapping(ctx) {
+    const watchPath = ctx.sourcePath;
+    if (!watchPath) {
+      return 0;
+    }
+
+    // Scan for files recursively
+    const files = await scanFolderRecursive(watchPath);
+
+    // ── Detect folder renames BEFORE per-file logic ──────────────────
+    try {
+      await this._detectFolderRenames(files, watchPath, ctx);
+    } catch (e) {
+      Zotero.debug(`[WatchFolder] Folder-rename detection failed: ${e.message}`);
+    }
+
+    // ── B.4 / EF.1 — empty-folder pickup ─────────────────────────────
+    try {
+      await this._ensureCollectionsForExistingFolders(watchPath, ctx);
+    } catch (e) {
+      Zotero.debug(`[WatchFolder] Empty-folder pickup failed: ${e.message}`);
+    }
+
+    // ── A2 — folderEventDetector hook ────────────────────────────────
+    if (this._syncCoordinator
+        && typeof this._syncCoordinator.isRunning === 'function'
+        && this._syncCoordinator.isRunning()) {
+      try {
+        // SYNC-1: never run the folder-deletion pass when this mapping's watch
+        // root is unreachable (transient unmount / disconnected drive).
+        const rootAvailable = await isWatchRootAvailable(watchPath);
+        if (!rootAvailable) {
+          Zotero.debug(`[WatchFolder] Watch root unavailable (mapping ${ctx.id}) — skipping folder-deletion scan`);
+        } else {
+          const onDiskAbsDirs = new Set([watchPath, ...(await this._listSubdirectories(watchPath))]);
+          await this._syncCoordinator.notifyScanCycle({
+            scannedFiles: files,
+            onDiskAbsDirs,
+            watchRoot: watchPath,
+            mappingId: ctx.id,
+            mapping: ctx,
+          });
+        }
+      } catch (e) {
+        Zotero.debug(`[WatchFolder] SyncCoordinator scan-cycle notify failed: ${e.message}`);
+      }
+    }
+
+    // Detect externally-deleted files vs file-moves — scoped to THIS mapping's
+    // records (a per-mapping scan must never treat another mapping's files as
+    // deleted).
+    try {
+      const diskPaths = new Set(files.map(f => f.path));
+      await this._handleExternalDeletions(diskPaths, files, ctx);
+    } catch (e) {
+      Zotero.debug(`[WatchFolder] External-deletion scan failed: ${e.message}`);
+    }
+
+    // Filter out already tracked (within this mapping) and currently processing.
+    const newFiles = [];
+    for (const fileInfo of files) {
+      const filePath = fileInfo.path;
+
+      // Skip if currently being processed (absolute paths are globally unique
+      // across non-overlapping mappings, so the bare path key is unambiguous).
+      if (this._processingFiles.has(filePath)) {
+        continue;
+      }
+
+      // Skip if already tracked in THIS mapping. Check BOTH the absolute and the
+      // relative form (v2 records are relative; legacy writers sometimes absolute).
+      if (this._trackingStore) {
+        if (this._trackingStore.hasPath(filePath, ctx.id)) continue;
+        const relForLookup = relativePath(filePath, watchPath);
+        if (relForLookup != null && this._trackingStore.hasPath(relForLookup, ctx.id)) {
+          continue;
+        }
+      }
+
+      const rel = relativePath(filePath, watchPath); // null if not under watch
+      let relativeDir = '';
+      if (rel != null && rel !== '') {
+        const parts = rel.split('/');
+        parts.pop(); // drop filename
+        relativeDir = parts.join('/');
+      }
+      Zotero.debug(`[WatchFolder] [${ctx.id}] ${filePath} → sync-root dir "${relativeDir}"`);
+      newFiles.push({ path: filePath, relativeDir });
+    }
+
+    if (newFiles.length > 0) {
+      Zotero.debug(`[WatchFolder] mapping ${ctx.id}: found ${newFiles.length} new file(s)`);
+      for (const fileObj of newFiles) {
+        await this._processNewFile(fileObj.path, fileObj.relativeDir, ctx);
+      }
+    }
+    return newFiles.length;
   }
 
   /**
