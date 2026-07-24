@@ -27,6 +27,7 @@
  */
 
 import { getPref } from './utils.mjs';
+import { isMultiMappingActive } from './mappings.mjs';
 import * as collectionWatcher from './collectionWatcher.mjs';
 import * as itemAddHandler from './itemAddHandler.mjs';
 import * as mirrorExecutor from './mirrorExecutor.mjs';
@@ -106,7 +107,7 @@ export class SyncCoordinator {
 
   /** Mode pref changed at runtime — start or stop accordingly. */
   async _onModeChanged() {
-    const mode = getPref('mode') || 'mode1';
+    const mode = isMultiMappingActive() ? 'mode1' : (getPref('mode') || 'mode1');
     const enabled = !!getPref('enabled');
     if (mode === 'mode1' && this._running) {
       Zotero.debug('[WatchFolder] SyncCoordinator: mode→mode1 at runtime, stopping');
@@ -126,7 +127,7 @@ export class SyncCoordinator {
       Zotero.debug('[WatchFolder] SyncCoordinator.start: not initialized — skipping');
       return;
     }
-    const mode = getPref('mode') || 'mode1';
+    const mode = isMultiMappingActive() ? 'mode1' : (getPref('mode') || 'mode1');
     if (mode === 'mode1') {
       Zotero.debug('[WatchFolder] SyncCoordinator: Mode 1 — staying idle');
       return;
