@@ -1582,6 +1582,7 @@
 
             // Status header (pill + summary + attention strip) + default tab.
             refreshStatusHeader();
+            refreshMappingsDisplay();
             selectTab('general');
 
             Zotero.debug('[Watch Folder] Preferences panel initialized successfully');
@@ -1615,6 +1616,50 @@
         refreshStatusHeader();
     }
 
+    /** Refresh the multi-mapping summary line (import-only folder list). */
+    function refreshMappingsDisplay() {
+        const el = document.getElementById('watch-folder-mappings-summary');
+        if (!el) return;
+        try {
+            const fn = Zotero.WatchFolder && Zotero.WatchFolder.describeMappings;
+            el.textContent = (typeof fn === 'function') ? fn() : '';
+        } catch (_) { /* best effort */ }
+    }
+
+    /** Add another watch folder → target mapping (switches to import-only multi). */
+    async function addWatchFolder() {
+        const fn = Zotero.WatchFolder && Zotero.WatchFolder.runAddMappingWizard;
+        if (typeof fn !== 'function') {
+            Services.prompt.alert(window, 'Watch Folder', 'Not available — plugin not fully loaded?');
+            return;
+        }
+        try {
+            await fn(window);
+        } catch (e) {
+            Services.prompt.alert(window, 'Watch Folder', `Error: ${e.message}`);
+        }
+        refreshSyncRootDisplay();
+        refreshModeRadio();
+        refreshStatusHeader();
+        refreshMappingsDisplay();
+    }
+
+    /** Remove a configured watch folder mapping (keeps already-imported items). */
+    async function removeWatchFolder() {
+        const fn = Zotero.WatchFolder && Zotero.WatchFolder.removeMappingInteractive;
+        if (typeof fn !== 'function') {
+            Services.prompt.alert(window, 'Watch Folder', 'Not available — plugin not fully loaded?');
+            return;
+        }
+        try {
+            await fn(window);
+        } catch (e) {
+            Services.prompt.alert(window, 'Watch Folder', `Error: ${e.message}`);
+        }
+        refreshStatusHeader();
+        refreshMappingsDisplay();
+    }
+
     // Expose to window so oncommand attributes in the XHTML can reach these.
     window.WatchFolderPrefs = {
         browseForFolder,
@@ -1645,6 +1690,9 @@
         openCheckAndRepair,
         stopTrackingMissing,
         stopTrackingAllMissing,
+        // Multi-mapping (import-only): add / remove additional watch folders.
+        addWatchFolder,
+        removeWatchFolder,
         onLoad: init,
     };
 

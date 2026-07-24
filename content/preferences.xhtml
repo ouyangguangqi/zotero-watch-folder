@@ -183,6 +183,22 @@
       <button id="watch-folder-rerun-wizard-btn" data-l10n-id="watch-folder-pref-rerun-wizard"
               oncommand="WatchFolderPrefs.runSetupWizard()"/>
     </hbox>
+
+    <!-- Multi-mapping: watch several folders, each → its own target (import-only). -->
+    <vbox class="wf-card">
+      <html:h2 class="wf-h2">Multiple watch folders</html:h2>
+      <html:p class="wf-desc">Watch several folders, each mapped to its own collection or library.
+        While more than one folder is configured, every folder is import-only (new files are imported;
+        nothing is moved or deleted).</html:p>
+      <html:div id="watch-folder-mappings-summary"
+                style="white-space: pre-wrap; margin: 4px 0 8px 0; opacity: 0.85; font-size: 0.95em;"/>
+      <hbox align="center" class="wf-row">
+        <button id="watch-folder-add-mapping-btn" label="＋ Add another watch folder…"
+                oncommand="WatchFolderPrefs.addWatchFolder()"/>
+        <button id="watch-folder-remove-mapping-btn" label="Remove a watch folder…"
+                oncommand="WatchFolderPrefs.removeWatchFolder()"/>
+      </hbox>
+    </vbox>
   </vbox>
 
   <!-- ════════════════════ STORAGE ════════════════════ -->

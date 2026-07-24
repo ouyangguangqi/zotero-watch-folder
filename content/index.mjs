@@ -15,10 +15,14 @@ import * as storageStrategy from './storageStrategy.mjs';
 import * as reconcile from './reconcile.mjs';
 import * as hashCache from './_hashCache.mjs';
 import { isWatchRootUnsafe } from './utils.mjs';
+import * as mappings from './mappings.mjs';
+import {
+  getActiveMappings, readMappings, writeMappings, validateMapping, mintMappingId, LEGACY_MAPPING_ID,
+} from './mappings.mjs';
 
 // Re-export so the prefs script (which can't `import` modules from the
-// sandbox) can reach these via Zotero.WatchFolder.{warningSink,suppressionResolver,baseline,storageStrategy,reconcile}.
-export { warningSink, suppressionResolver, baseline, storageStrategy, reconcile };
+// sandbox) can reach these via Zotero.WatchFolder.{warningSink,suppressionResolver,baseline,storageStrategy,reconcile,mappings}.
+export { warningSink, suppressionResolver, baseline, storageStrategy, reconcile, mappings };
 
 // Diagnostic surface — read-only stats from the WP-A1 hash cache plus
 // a clear hook for fresh measurements. Used to verify steady-state
@@ -510,6 +514,175 @@ async function maybeShowFirstRunNudge(window) {
     } catch (e) {
         Zotero.logError(`[WatchFolder] first-run wizard error - ${e.message}`);
     }
+}
+
+/**
+ * Add ANOTHER watch folder → target mapping (multi-mapping). Reuses the same
+ * folder / collection / storage pickers as the setup wizard, validates the
+ * folder against the existing mappings + the Zotero data dir, appends it to
+ * `watchMappings`, and switches the plugin into multi-mapping mode.
+ *
+ * v2.9 scope: while multiple folders are configured EVERY folder is import-only
+ * (Mode 1) — mirror/delete (Mode 2/3) for multiple folders is a later hardening
+ * pass; the confirm dialog says so.
+ *
+ * @param {Window} window
+ * @returns {Promise<boolean>} true if a mapping was added.
+ */
+export async function runAddMappingWizard(window) {
+  if (!Services || !Services.prompt) return false;
+
+  const watchFolder = await _wizardPickWatchFolder(window);
+  if (!watchFolder) return false;
+  const dataDir = Zotero?.DataDirectory?.dir;
+  const reason = validateMapping({ sourcePath: watchFolder }, readMappings(), dataDir);
+  if (reason) {
+    try { Services.prompt.alert(window, 'Watch Folder — Cannot add folder', reason); } catch (_) {}
+    return false;
+  }
+
+  const targetOut = {};
+  const targetOk = Services.prompt.select(
+    window, 'Watch Folder — Target',
+    `Where should files dropped in "${watchFolder}" go?`,
+    ['A specific collection (subfolders become subcollections)', 'The whole library (Unfiled + every collection)'],
+    targetOut,
+  );
+  if (!targetOk) return false;
+  let scopeMode, syncRootKey = '', syncRootLibraryID = Zotero.Libraries.userLibraryID, targetLabel;
+  if (targetOut.value === 0) {
+    const root = await _wizardPickSyncRoot(window);
+    if (!root) return false;
+    scopeMode = 'collection'; syncRootKey = root.key; syncRootLibraryID = root.libraryID; targetLabel = root.label;
+  } else {
+    scopeMode = 'library'; targetLabel = '(whole library)';
+  }
+
+  const storageChoice = _wizardPickStorageStrategy(window);
+  if (!storageChoice) return false;
+
+  const confirmFlags =
+        Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING
+      | Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_CANCEL
+      | Services.prompt.BUTTON_POS_0_DEFAULT;
+  const confirm = Services.prompt.confirmEx(
+    window, 'Watch Folder — Add folder',
+    `Add this watch folder?\n\n`
+      + `Folder: ${watchFolder}\n`
+      + `Target: ${targetLabel}\n`
+      + `PDFs: ${storageChoice.label}\n\n`
+      + `Note: with multiple watch folders, every folder is IMPORT-ONLY — new files are imported, `
+      + `but nothing is moved or deleted (mirror/delete across multiple folders is coming later). `
+      + `An existing single-folder mirror/delete setup switches to import-only while multiple folders are configured.`,
+    confirmFlags, 'Add folder', null, null, null, {},
+  );
+  if (confirm !== 0) return false;
+
+  const mapping = {
+    id: mintMappingId(), sourcePath: watchFolder, scopeMode,
+    syncRootCollectionKey: syncRootKey, syncRootLibraryID, mode: 'mode1',
+    pdfStorageStrategy: storageChoice.key,
+  };
+  const next = readMappings();
+  // First added mapping: fold the existing single-folder scalar config in as a
+  // 'legacy' entry so it keeps being watched alongside the new one.
+  if (next.length === 0) {
+    const legacySource = getPref('sourcePath');
+    if (legacySource && legacySource !== watchFolder) {
+      next.push({
+        id: LEGACY_MAPPING_ID, sourcePath: legacySource,
+        scopeMode: getPref('scopeMode') === 'library' ? 'library' : 'collection',
+        syncRootCollectionKey: getPref('syncRootCollectionKey') || '',
+        syncRootLibraryID: getPref('syncRootLibraryID') || 1,
+        mode: 'mode1', pdfStorageStrategy: getPref('pdfStorageStrategy') || 'stored',
+      });
+    }
+  }
+  next.push(mapping);
+  writeMappings(next);
+  setPref('watchMappingsMulti', true);
+  setPref('setupCompleted', true);
+  setPref('enabled', true);
+
+  try {
+    if (syncCoordinator) await syncCoordinator.stop();      // multi → coordinator idle
+    if (watchFolderService) {
+      watchFolderService.stopWatching();
+      await watchFolderService.startWatching();
+    }
+  } catch (e) {
+    Zotero.logError(`[WatchFolder] runAddMappingWizard: restart failed - ${e?.message ?? e}`);
+  }
+  Zotero.debug(`[WatchFolder] Added mapping ${mapping.id} (${watchFolder} → ${targetLabel}); multi-mapping ON`);
+  return true;
+}
+
+/**
+ * Interactive remove: pick a configured mapping and delete it (with its
+ * tracking records). Files already imported into Zotero are kept. When the last
+ * mapping is removed, multi-mapping is turned back off (the plugin reverts to
+ * the single-folder scalar config).
+ * @param {Window} window
+ * @returns {Promise<boolean>}
+ */
+export async function removeMappingInteractive(window) {
+  if (!Services || !Services.prompt) return false;
+  const list = readMappings();
+  if (list.length === 0) {
+    try { Services.prompt.alert(window, 'Watch Folder', 'No additional watch folders are configured.'); } catch (_) {}
+    return false;
+  }
+  const labels = list.map((m) => `${m.sourcePath}  →  ${m.scopeMode === 'library' ? '(whole library)' : (m.syncRootCollectionKey || '(collection)')}`);
+  const out = {};
+  const ok = Services.prompt.select(window, 'Watch Folder — Remove a folder',
+    'Pick a watch folder to stop watching. Files already imported into Zotero are kept; only the watch mapping and its local tracking records are removed.',
+    labels, out);
+  if (!ok) return false;
+  const victim = list[out.value];
+  if (!victim) return false;
+
+  try {
+    const store = getTrackingStore();
+    if (store && typeof store.getAllOfType === 'function') {
+      for (const r of store.getAllOfType('file')) {
+        if ((r.mappingId || LEGACY_MAPPING_ID) === victim.id) store.remove(r.localPath, r.mappingId);
+      }
+      for (const c of store.getAllOfType('collection')) {
+        if ((c.mappingId || LEGACY_MAPPING_ID) === victim.id) store.removeCollectionRecord(c.zoteroCollectionKey);
+      }
+      if (typeof store.save === 'function') await store.save();
+    }
+  } catch (e) {
+    Zotero.logError(`[WatchFolder] removeMappingInteractive: purge failed - ${e?.message ?? e}`);
+  }
+
+  const remaining = list.filter((m) => m.id !== victim.id);
+  writeMappings(remaining);
+  if (remaining.length === 0) setPref('watchMappingsMulti', false);
+  try {
+    if (watchFolderService) {
+      watchFolderService.stopWatching();
+      await watchFolderService.startWatching();
+    }
+  } catch (e) {
+    Zotero.logError(`[WatchFolder] removeMappingInteractive: restart failed - ${e?.message ?? e}`);
+  }
+  Zotero.debug(`[WatchFolder] Removed mapping ${victim.id}; ${remaining.length} remaining`);
+  return true;
+}
+
+/**
+ * Short human-readable summary of the active mappings, for the prefs pane.
+ * @returns {string}
+ */
+export function describeMappings() {
+  const ms = getActiveMappings();
+  if (!mappings.isMultiMappingActive()) {
+    return (ms[0] && ms[0].sourcePath) ? `1 folder: ${ms[0].sourcePath}` : 'No watch folder configured';
+  }
+  return `${ms.length} folder(s):\n` + ms.map((m) =>
+    `• ${m.sourcePath} → ${m.scopeMode === 'library' ? '(whole library)' : (m.syncRootCollectionKey || '(collection)')} [import-only]`,
+  ).join('\n');
 }
 
 export const hooks = {
