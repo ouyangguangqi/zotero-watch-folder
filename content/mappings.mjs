@@ -122,10 +122,17 @@ export function getActiveMappings() {
 
   let arr = null;
   try { arr = JSON.parse(getPref('watchMappings') || '[]'); } catch (_e) { arr = null; }
-  if (!Array.isArray(arr) || arr.length === 0) {
-    // Malformed / empty while the gate is on → degrade to the legacy single
-    // mapping rather than watch nothing (never fail-open into a wrong target).
+  if (!Array.isArray(arr)) {
+    // Malformed (parse error / not an array) while the gate is on → fail-safe to
+    // the legacy scalar rather than watch nothing on corruption.
     return [synthesizeLegacyMapping()];
+  }
+  if (arr.length === 0) {
+    // Intentionally EMPTY (e.g. the user removed every folder) → watch nothing.
+    // Must NOT resurrect the legacy single-root scalars: in the unified
+    // folder-list model an empty list is a valid "no folders" state, and the
+    // stale scalars may point at a since-deleted collection.
+    return [];
   }
 
   const out = [];

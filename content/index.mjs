@@ -571,7 +571,12 @@ export async function removeMappingInteractive(window) {
 
   const remaining = list.filter((m) => m.id !== victim.id);
   writeMappings(remaining);
-  if (remaining.length === 0) setPref('watchMappingsMulti', false);
+  // Stay in the unified folder-list model even at zero folders — do NOT flip
+  // watchMappingsMulti off. Flipping it off would make getActiveMappings fall
+  // back to the legacy single-root scalars (which may point at a since-deleted
+  // collection), silently resurrecting a phantom watch folder. Empty list =
+  // watch nothing.
+  if (remaining.length === 0) setPref('setupCompleted', false);
   try {
     if (watchFolderService) {
       watchFolderService.stopWatching();
@@ -589,12 +594,10 @@ export async function removeMappingInteractive(window) {
  * @returns {string}
  */
 export function describeMappings() {
-  const ms = getActiveMappings();
-  if (!mappings.isMultiMappingActive()) {
-    return (ms[0] && ms[0].sourcePath) ? `1 folder: ${ms[0].sourcePath}` : 'No watch folder configured';
-  }
-  return `${ms.length} folder(s):\n` + ms.map((m) =>
-    `• ${m.sourcePath} → ${m.scopeMode === 'library' ? '(whole library)' : (m.syncRootCollectionKey || '(collection)')} [import-only]`,
+  const ms = getActiveMappings().filter((m) => m && m.sourcePath);
+  if (ms.length === 0) return 'No watch folders yet — click “＋ Add watch folder…”.';
+  return `${ms.length} folder${ms.length === 1 ? '' : 's'}:\n` + ms.map((m) =>
+    `• ${m.sourcePath} → ${m.scopeMode === 'library' ? '(whole library)' : (m.syncRootCollectionKey || '(collection)')}`,
   ).join('\n');
 }
 

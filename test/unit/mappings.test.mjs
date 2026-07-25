@@ -115,6 +115,13 @@ describe('UT-M3: getActiveMappings', () => {
     expect(ms[0].id).toBe(LEGACY_MAPPING_ID);
   });
 
+  it('returns [] (watch nothing) for a valid EMPTY array — does NOT resurrect legacy scalars', () => {
+    // All folders removed: an empty list must mean "no folders", not a phantom
+    // watch of the stale single-root sourcePath/collection.
+    installPrefs({ watchMappingsMulti: true, watchMappings: '[]', sourcePath: '/watch', syncRootCollectionKey: 'DEADKEY0' });
+    expect(getActiveMappings()).toEqual([]);
+  });
+
   it('drops entries with no sourcePath and duplicate ids', () => {
     const mappings = [
       { id: 'x', sourcePath: '/A' },

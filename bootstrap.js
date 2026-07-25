@@ -251,8 +251,15 @@ function _migrateToWatchMappings() {
   const PREFIX = "extensions.zotero.watchFolder.";
   try {
     const user = Services.prefs.getBranch(PREFIX);
-    // Already migrated (or the setup wizard already wrote mappings) → nothing to do.
-    if (user.prefHasUserValue("watchMappings")) return;
+    // Already migrated (or the setup wizard already wrote mappings) → the unified
+    // folder-list model is in effect. Re-assert the gate ON (self-heal): an older
+    // build could flip watchMappingsMulti OFF when the last folder was removed,
+    // which then resurrected the legacy single-root scalars (phantom watch of a
+    // since-deleted target). Keeping it ON means an empty list = watch nothing.
+    if (user.prefHasUserValue("watchMappings")) {
+      try { user.setBoolPref("watchMappingsMulti", true); } catch (_e) { /* */ }
+      return;
+    }
 
     // A configured install is signalled by a non-empty watch folder. A fresh
     // install has none → leave watchMappings at its "[]" default (the setup
