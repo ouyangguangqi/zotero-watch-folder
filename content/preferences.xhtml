@@ -193,18 +193,6 @@
         </vbox>
       </radiogroup>
     </vbox>
-
-    <!-- Duplicate handling (GLOBAL). Dedup is by full-file content hash across
-         ALL watch folders — see docs. -->
-    <vbox class="wf-card">
-      <html:h2 class="wf-h2">Duplicate handling</html:h2>
-      <hbox align="center" class="wf-row">
-        <checkbox id="watch-folder-duplicate-check"
-                  label="Skip duplicate files (same content)"
-                  preference="extensions.zotero.watchFolder.duplicateCheck"/>
-      </hbox>
-      <html:p class="wf-desc" style="opacity: 0.85; margin: 4px 0 0 0;">When on, a PDF whose content already exists in Zotero is imported <html:b>once</html:b> — the same file in another watch folder is recognized and skipped (matched by content, not filename). Turn off to import every file even if identical.</html:p>
-    </vbox>
   </vbox>
 
   <!-- ════════════════════ STORAGE ════════════════════ -->
@@ -512,6 +500,15 @@
                     style="width: 80px;"/>
         <label data-l10n-id="watch-folder-pref-max-filename-suffix"/>
       </hbox>
+
+      <!-- Duplicate handling (GLOBAL). Dedup is by full-file content hash across
+           ALL watch folders — see docs. -->
+      <hbox align="center" class="wf-row" style="margin-top: 8px;">
+        <checkbox id="watch-folder-duplicate-check"
+                  label="Skip duplicate files (same content)"
+                  preference="extensions.zotero.watchFolder.duplicateCheck"/>
+      </hbox>
+      <html:p class="wf-desc" style="margin: 2px 0 6px 16px; opacity: 0.85;">When on, a PDF whose content already exists in Zotero is imported <html:b>once</html:b> — the same file in another watch folder is recognized and skipped (matched by content, not filename). Turn off to import every file even if identical.</html:p>
     </vbox>
   </vbox>
 
