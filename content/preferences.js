@@ -1679,13 +1679,68 @@
     }
 
     /** Refresh the multi-mapping summary line (import-only folder list). */
+    /** Refresh the watch-folder list — one uniform row per folder (name → target,
+     *  path, and a Watching/Paused chip from getMappingHealth). */
     function refreshMappingsDisplay() {
-        const el = document.getElementById('watch-folder-mappings-summary');
-        if (!el) return;
+        const list = document.getElementById('watch-folder-mappings-list');
+        if (!list) return;
+        // Clear existing rows.
+        try { while (list.firstChild) list.removeChild(list.firstChild); }
+        catch (_e) { list.textContent = ''; }
+
+        let health = [];
         try {
-            const fn = Zotero.WatchFolder && Zotero.WatchFolder.describeMappings;
-            el.textContent = (typeof fn === 'function') ? fn() : '';
-        } catch (_) { /* best effort */ }
+            const fn = Zotero.WatchFolder && Zotero.WatchFolder.getMappingHealth;
+            if (typeof fn === 'function') health = fn() || [];
+        } catch (_e) { health = []; }
+
+        if (!health.length) {
+            const empty = document.createElement('div');
+            empty.className = 'wf-flist-empty';
+            empty.textContent = 'No watch folders yet — click “＋ Add watch folder…” below.';
+            list.appendChild(empty);
+            return;
+        }
+
+        for (const h of health) {
+            const item = document.createElement('div');
+            item.className = 'wf-fitem';
+
+            const head = document.createElement('div');
+            head.className = 'wf-fitem-head';
+
+            const name = document.createElement('span');
+            name.className = 'wf-fitem-name';
+            name.textContent = _basename(h.sourcePath) || h.sourcePath || '(folder)';
+            head.appendChild(name);
+
+            const arrow = document.createElement('span');
+            arrow.className = 'wf-fitem-arrow';
+            arrow.textContent = '→';
+            head.appendChild(arrow);
+
+            const target = document.createElement('span');
+            target.className = 'wf-fitem-target';
+            target.textContent = h.targetLabel || (h.scopeMode === 'library' ? '(whole library)' : '(collection)');
+            head.appendChild(target);
+
+            const chip = document.createElement('span');
+            chip.className = 'wf-fchip ' + (h.ok ? 'ok' : 'warn');
+            chip.textContent = h.ok
+                ? 'Watching'
+                : (h.reason === 'trashed' ? '⏸ target in Trash'
+                    : h.reason === 'missing' ? '⏸ target missing'
+                    : '⏸ paused');
+            head.appendChild(chip);
+            item.appendChild(head);
+
+            const path = document.createElement('div');
+            path.className = 'wf-fitem-path';
+            path.textContent = h.sourcePath || '';
+            item.appendChild(path);
+
+            list.appendChild(item);
+        }
     }
 
     /** Add another watch folder → target mapping (switches to import-only multi). */

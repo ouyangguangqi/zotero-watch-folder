@@ -72,6 +72,21 @@
     /* — Button rows that may need to wrap (XUL hbox doesn't wrap by default;
          override display so a full row of buttons stays inside its card). — */
     .wf-btnrow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+    /* — Watch-folder list (uniform rows: name → target, path, status chip) — */
+    .wf-flist { margin: 4px 0 10px; }
+    .wf-flist-empty { font-size: 0.92em; opacity: 0.7; font-style: italic; margin: 4px 0 10px; }
+    .wf-fitem { border: 1px solid rgba(127,127,127,0.30); border-radius: 6px;
+                padding: 8px 11px; margin: 6px 0; background: rgba(127,127,127,0.04); }
+    .wf-fitem-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+    .wf-fitem-name { font-weight: 600; }
+    .wf-fitem-arrow { opacity: 0.55; }
+    .wf-fitem-target { color: #4072b8; }
+    .wf-fitem-path { font-size: 0.85em; opacity: 0.62; margin-top: 2px;
+                     word-break: break-all; font-family: ui-monospace, Menlo, monospace; }
+    .wf-fchip { margin-left: auto; font-size: 0.8em; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+    .wf-fchip.ok    { color: #1a7f37; background: rgba(26,127,55,0.14); }
+    .wf-fchip.warn  { color: #9a6700; background: rgba(154,103,0,0.18); }
   </html:style>
 
   <!-- ─── Persistent status header ───────────────────────────────── -->
@@ -90,9 +105,6 @@
         <html:a href="#" data-l10n-id="watch-folder-pref-docs-behavior"
                 onclick="WatchFolderPrefs.openDocs('test-cases'); return false;"/>
       </hbox>
-      <button id="watch-folder-setup-cta-btn" class="wf-cta"
-              data-l10n-id="watch-folder-pref-setup-cta"
-              oncommand="WatchFolderPrefs.runSetupWizard()"/>
     </hbox>
     <html:span id="watch-folder-status-detail" class="wf-status-detail"/>
     <hbox id="watch-folder-attention-strip" class="wf-attention" hidden="true"
@@ -142,9 +154,8 @@
       <html:h2 class="wf-h2">Watch folders</html:h2>
       <html:p class="wf-desc">Each folder is imported into its own target — a specific collection or the whole library.
         Add as many as you like. All folders share the sync mode and PDF-storage settings below.</html:p>
-      <html:div id="watch-folder-mappings-summary"
-                style="white-space: pre-wrap; margin: 4px 0 8px 0; opacity: 0.85; font-size: 0.95em;"/>
-      <hbox align="center" class="wf-row">
+      <html:div id="watch-folder-mappings-list" class="wf-flist"/>
+      <hbox align="center" class="wf-btnrow">
         <button id="watch-folder-add-mapping-btn" label="＋ Add watch folder…"
                 oncommand="WatchFolderPrefs.addWatchFolder()"/>
         <button id="watch-folder-remove-mapping-btn" label="Remove a watch folder…"
@@ -181,6 +192,18 @@
           <html:p data-l10n-id="watch-folder-pref-mode3-desc" class="wf-opt-desc"/>
         </vbox>
       </radiogroup>
+    </vbox>
+
+    <!-- Duplicate handling (GLOBAL). Dedup is by full-file content hash across
+         ALL watch folders — see docs. -->
+    <vbox class="wf-card">
+      <html:h2 class="wf-h2">Duplicate handling</html:h2>
+      <hbox align="center" class="wf-row">
+        <checkbox id="watch-folder-duplicate-check"
+                  label="Skip duplicate files (same content)"
+                  preference="extensions.zotero.watchFolder.duplicateCheck"/>
+      </hbox>
+      <html:p class="wf-desc" style="opacity: 0.85; margin: 4px 0 0 0;">When on, a PDF whose content already exists in Zotero is imported <html:b>once</html:b> — the same file in another watch folder is recognized and skipped (matched by content, not filename). Turn off to import every file even if identical.</html:p>
     </vbox>
   </vbox>
 

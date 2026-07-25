@@ -253,9 +253,9 @@ const WatchFolderSetup = (function () {
     return d;
   }
 
-  function populateCollections() {
+  function populateCollections(force) {
     const list = $("coll-list");
-    if (list.dataset.populated === "1") return;
+    if (!force && list.dataset.populated === "1") return;
 
     const libraryID = (typeof Zotero !== "undefined" && Zotero.Libraries)
       ? Zotero.Libraries.userLibraryID : 1;
@@ -278,12 +278,8 @@ const WatchFolderSetup = (function () {
       }))
       .sort((a, b) => a.label.localeCompare(b.label));
 
-    if (usable.length === 0) {
-      $("coll-error").textContent =
-        "No collections found in your library. Create a collection in Zotero, then re-run setup.";
-      return;
-    }
-
+    // NB: no early "no collections" bail — the user can create one with the
+    // "＋ Create" control below even when the library has none yet.
     list.innerHTML = "";
     for (const u of usable) {
       const row = document.createElement("div");
@@ -310,6 +306,43 @@ const WatchFolderSetup = (function () {
       list.appendChild(row);
     }
     list.dataset.populated = "1";
+
+    // Reflect the currently-selected key (e.g. a just-created collection).
+    if (state.syncRootKey) {
+      const sel = list.querySelector(`.coll-row[data-key="${state.syncRootKey}"]`);
+      if (sel) sel.setAttribute("data-selected", "1");
+    }
+  }
+
+  /**
+   * Create a new collection in the user library from the "＋ Create" input, then
+   * re-render the list and select it. Runs in the wizard's chrome context, so it
+   * uses the live Zotero.Collection API (async saveTx).
+   */
+  async function createNewCollection() {
+    const input = $("new-coll-name");
+    const name = input && input.value ? input.value.trim() : "";
+    if (!name) {
+      $("coll-error").textContent = "Type a name for the new collection first.";
+      return;
+    }
+    try {
+      const libraryID = (typeof Zotero !== "undefined" && Zotero.Libraries)
+        ? Zotero.Libraries.userLibraryID : 1;
+      const coll = new Zotero.Collection();
+      coll.libraryID = libraryID;
+      coll.name = name;
+      await coll.saveTx();
+      // Select the new collection and re-render so it appears in the list.
+      state.syncRootLibraryID = libraryID;
+      state.syncRootKey = coll.key;
+      state.syncRootLabel = _displayPath(coll);
+      if (input) input.value = "";
+      $("coll-error").textContent = "";
+      populateCollections(true);
+    } catch (e) {
+      $("coll-error").textContent = `Could not create collection: ${e && e.message ? e.message : e}`;
+    }
   }
 
   // ─── Step 4: confirm + safety note ────────────────────────────────────
@@ -359,6 +392,12 @@ const WatchFolderSetup = (function () {
     $("btn-next").addEventListener("click", next);
     $("btn-enable").addEventListener("click", enable);
     $("folder-browse").addEventListener("click", browseFolder);
+    const createBtn = $("new-coll-create");
+    if (createBtn) createBtn.addEventListener("click", () => { createNewCollection(); });
+    const nameInput = $("new-coll-name");
+    if (nameInput) nameInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); createNewCollection(); }
+    });
 
     // Close button on the title bar is a cancel too
     window.addEventListener("unload", () => {
