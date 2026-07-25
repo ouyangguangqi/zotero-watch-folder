@@ -684,7 +684,7 @@ export const hooks = {
         if (rootURI) {
             try {
                 await Zotero.PreferencePanes.register({
-                    pluginID: "watch-folder@zotero-plugin.org",
+                    pluginID: "zotero-watch-folder@ouyangguangqi.github.io",
                     src: rootURI + "content/preferences.xhtml",
                     label: "Watch Folder",
                     image: rootURI + "content/icons/watch-folder-16.png",

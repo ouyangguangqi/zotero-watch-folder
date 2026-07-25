@@ -18,8 +18,8 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 
 // Plugin configuration
-const ADDON_ID = 'watch-folder@zotero-plugin.org';
-const GITHUB_USERNAME = process.env.GITHUB_USERNAME || 'josesiqueira';
+const ADDON_ID = 'zotero-watch-folder@ouyangguangqi.github.io';
+const GITHUB_USERNAME = process.env.GITHUB_USERNAME || 'ouyangguangqi';
 const GITHUB_REPO = process.env.GITHUB_REPO || 'zotero-watch-folder';
 const MIN_ZOTERO_VERSION = '6.999';
 

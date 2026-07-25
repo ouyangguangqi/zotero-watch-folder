@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Zotero plugin: watches a folder, imports PDFs, mirrors a Zotero library to disk, and (Mode 3) syncs deletions two-way. Targets Zotero 7/8/9 (`strict_min_version 6.999`, live-verified on 9.0.4). Plugin ID `watch-folder@zotero-plugin.org`. Per-release detail lives in git history + `.private/docs/RELEASE_HISTORY.md` — do NOT grow this file with changelogs.
+Zotero plugin: watches a folder, imports PDFs, mirrors a Zotero library to disk, and (Mode 3) syncs deletions two-way. Targets Zotero 7/8/9 (`strict_min_version 6.999`, live-verified on 9.0.4). Plugin ID `zotero-watch-folder@ouyangguangqi.github.io` (fork; upstream was `watch-folder@zotero-plugin.org`). Per-release detail lives in git history + `.private/docs/RELEASE_HISTORY.md` — do NOT grow this file with changelogs.
 
 # CRITICAL RULES — MUST FOLLOW
 
