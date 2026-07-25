@@ -133,27 +133,31 @@
         <checkbox id="watch-folder-enabled"
                   preference="extensions.zotero.watchFolder.enabled"/>
       </hbox>
+      <html:p class="wf-desc" style="opacity: 0.85; margin: 2px 0 0 0;">Turns watching on or off for <html:b>all</html:b> watch folders below.</html:p>
+    </vbox>
 
+    <!-- Watch folders: the list of (folder → target) mappings. Each folder maps
+         to a specific collection or the whole library. -->
+    <vbox class="wf-card">
+      <html:h2 class="wf-h2">Watch folders</html:h2>
+      <html:p class="wf-desc">Each folder is imported into its own target — a specific collection or the whole library.
+        Add as many as you like. All folders share the sync mode and PDF-storage settings below.</html:p>
+      <html:div id="watch-folder-mappings-summary"
+                style="white-space: pre-wrap; margin: 4px 0 8px 0; opacity: 0.85; font-size: 0.95em;"/>
       <hbox align="center" class="wf-row">
-        <label data-l10n-id="watch-folder-pref-source-path" control="watch-folder-source-path"/>
-        <html:input id="watch-folder-source-path" type="text" style="flex: 1;"
-                    preference="extensions.zotero.watchFolder.sourcePath"
-                    readonly="true"/>
-        <button id="watch-folder-browse-btn" data-l10n-id="watch-folder-pref-browse"
-                oncommand="WatchFolderPrefs.browseForFolder()"/>
-      </hbox>
-
-      <hbox align="center" class="wf-row">
-        <label data-l10n-id="watch-folder-pref-sync-root" control="watch-folder-sync-root-display"/>
-        <html:input id="watch-folder-sync-root-display" type="text" style="flex: 1;" readonly="true"/>
-        <button id="watch-folder-sync-root-btn" data-l10n-id="watch-folder-pref-sync-root-change"
-                oncommand="WatchFolderPrefs.pickSyncRoot()"/>
+        <button id="watch-folder-add-mapping-btn" label="＋ Add watch folder…"
+                oncommand="WatchFolderPrefs.addWatchFolder()"/>
+        <button id="watch-folder-remove-mapping-btn" label="Remove a watch folder…"
+                oncommand="WatchFolderPrefs.removeWatchFolder()"/>
       </hbox>
     </vbox>
 
-    <!-- ─── Live mode picker (click anywhere on a card to select) ── -->
+    <!-- Sync mode (GLOBAL — applies to every watch folder). Import only is the
+         only active mode today; Mirror / Mirror+delete are disabled placeholders
+         until per-folder mirror/delete lands. -->
     <vbox class="wf-card">
       <html:h2 class="wf-h2" data-l10n-id="watch-folder-pref-mode"/>
+      <html:p class="wf-desc" style="opacity: 0.85; margin: 0 0 4px 0;">Applies to all watch folders.</html:p>
       <radiogroup id="watch-folder-mode-radio">
         <vbox class="wf-opt" id="wf-mode-opt-mode1" onclick="WatchFolderPrefs.changeMode('mode1')">
           <hbox align="center">
@@ -162,42 +166,21 @@
           </hbox>
           <html:p data-l10n-id="watch-folder-pref-mode1-desc" class="wf-opt-desc"/>
         </vbox>
-        <vbox class="wf-opt" id="wf-mode-opt-mode2" onclick="WatchFolderPrefs.changeMode('mode2')">
+        <vbox class="wf-opt" id="wf-mode-opt-mode2" style="opacity: 0.5;">
           <hbox align="center">
-            <radio value="mode2" data-l10n-id="watch-folder-pref-mode2-label"/>
-            <html:span class="wf-opt-current" data-l10n-id="watch-folder-pref-current-badge"/>
+            <radio value="mode2" data-l10n-id="watch-folder-pref-mode2-label" disabled="true"/>
+            <html:span style="margin-left: 8px; font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.8;">Coming soon</html:span>
           </hbox>
           <html:p data-l10n-id="watch-folder-pref-mode2-desc" class="wf-opt-desc"/>
         </vbox>
-        <vbox class="wf-opt" id="wf-mode-opt-mode3" onclick="WatchFolderPrefs.changeMode('mode3')">
+        <vbox class="wf-opt" id="wf-mode-opt-mode3" style="opacity: 0.5;">
           <hbox align="center">
-            <radio value="mode3" data-l10n-id="watch-folder-pref-mode3-label"/>
-            <html:span class="wf-opt-current" data-l10n-id="watch-folder-pref-current-badge"/>
+            <radio value="mode3" data-l10n-id="watch-folder-pref-mode3-label" disabled="true"/>
+            <html:span style="margin-left: 8px; font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.8;">Coming soon</html:span>
           </hbox>
           <html:p data-l10n-id="watch-folder-pref-mode3-desc" class="wf-opt-desc"/>
         </vbox>
       </radiogroup>
-    </vbox>
-
-    <hbox align="center" class="wf-row">
-      <button id="watch-folder-rerun-wizard-btn" data-l10n-id="watch-folder-pref-rerun-wizard"
-              oncommand="WatchFolderPrefs.runSetupWizard()"/>
-    </hbox>
-
-    <!-- Multi-mapping: watch several folders, each → its own target (import-only). -->
-    <vbox class="wf-card">
-      <html:h2 class="wf-h2">Multiple watch folders</html:h2>
-      <html:p class="wf-desc">Watch several folders, each mapped to its own collection or library.
-        While more than one folder is configured, every folder is import-only (new files are imported;
-        nothing is moved or deleted).</html:p>
-      <html:div id="watch-folder-mappings-summary"
-                style="white-space: pre-wrap; margin: 4px 0 8px 0; opacity: 0.85; font-size: 0.95em;"/>
-      <hbox align="center" class="wf-row">
-        <button id="watch-folder-add-mapping-btn" label="＋ Add another watch folder…"
-                oncommand="WatchFolderPrefs.addWatchFolder()"/>
-        <button id="watch-folder-remove-mapping-btn" label="Remove a watch folder…"
-                oncommand="WatchFolderPrefs.removeWatchFolder()"/>
-      </hbox>
     </vbox>
   </vbox>
 

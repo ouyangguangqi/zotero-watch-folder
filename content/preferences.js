@@ -1627,16 +1627,9 @@
                 enableCheckbox.addEventListener('command', handleEnableCommand);
             }
 
-            // Populate the read-only path display (the pref binding handles saving,
-            // but the <input readonly> won't show the saved value without this).
-            const pathInput = document.getElementById('watch-folder-source-path');
-            if (pathInput) {
-                const currentPath = getPref('sourcePath');
-                if (currentPath) pathInput.value = currentPath;
-            }
-
-            // Sync-root + mode displays — v2.
-            refreshSyncRootDisplay();
+            // Mode radio + the rest of the panels. (Source-path / sync-root rows
+            // were removed in v2.10 — the "Watch folders" list is the source of
+            // truth; the folder-list summary is refreshed below.)
             refreshModeRadio();
             refreshStorageStrategyUI();
             refreshDeletionUI();

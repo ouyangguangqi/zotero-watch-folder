@@ -846,7 +846,10 @@ export class WatchFolderService {
       // the pure `stored` strategy. `stored_plus_mirror` must keep the
       // watch-folder copy as the mirror; `linked_watch_folder` IS the
       // watch-folder file Zotero now links to — never move/delete it.
-      const storageStrategy = getStorageStrategy(isMultiMappingActive() ? ctx.pdfStorageStrategy : undefined);
+      // PDF storage strategy is a single GLOBAL setting for all folders (v2.10),
+      // read from the `pdfStorageStrategy` pref. (Per-mapping storage was removed
+      // when the 1-folder/multi split was unified.)
+      const storageStrategy = getStorageStrategy();
       if (storageStrategy === STRATEGY.STORED) {
         try {
           postImportResult = await handlePostImportAction(filePath);

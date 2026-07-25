@@ -105,7 +105,7 @@ const WatchFolderSetup = (function () {
     const enable = $("btn-enable");
     if (n === 1) back.setAttribute("hidden", "hidden");
     else back.removeAttribute("hidden");
-    if (n === 5) {
+    if (n === 3) {
       next.setAttribute("hidden", "hidden");
       enable.removeAttribute("hidden");
     } else {
@@ -115,9 +115,10 @@ const WatchFolderSetup = (function () {
 
     // Per-step entry hooks. Step 2 lets the user choose whole-library scope or a
     // specific sync-root collection; the collection list is populated lazily the
-    // first time "A specific collection" is selected.
+    // first time "A specific collection" is selected. Sync mode + PDF storage are
+    // now global settings (all folders), so the wizard is folder → target → confirm.
     if (n === 2) _syncScopePicker();
-    if (n === 5) renderConfirm();
+    if (n === 3) renderConfirm();
   }
 
   function validateStep(n) {
@@ -139,22 +140,12 @@ const WatchFolderSetup = (function () {
       $("coll-error").textContent = "";
       return true;
     }
-    if (n === 3) {
-      const checked = document.querySelector('input[name="mode"]:checked');
-      state.mode = checked ? checked.value : "mode1";
-      return true;
-    }
-    if (n === 4) {
-      const checked = document.querySelector('input[name="storage"]:checked');
-      state.storageStrategy = checked ? checked.value : "stored";
-      return true;
-    }
     return true;
   }
 
   function next() {
     if (!validateStep(state.step)) return;
-    if (state.step < 5) showStep(state.step + 1);
+    if (state.step < 3) showStep(state.step + 1);
   }
 
   function back() {
@@ -167,9 +158,8 @@ const WatchFolderSetup = (function () {
   }
 
   function enable() {
+    if (!validateStep(1)) { showStep(1); return; }
     if (!validateStep(2)) { showStep(2); return; }
-    if (!validateStep(3)) return;
-    if (!validateStep(4)) return;
     _onResult({
       canceled: false,
       watchFolder: state.watchFolder,
@@ -177,8 +167,6 @@ const WatchFolderSetup = (function () {
       syncRootKey: state.scopeMode === "collection" ? state.syncRootKey : "",
       syncRootLibraryID: state.syncRootLibraryID,
       syncRootLabel: state.scopeMode === "collection" ? state.syncRootLabel : "Whole library",
-      mode: state.mode,
-      storageStrategy: state.storageStrategy,
     });
     _safeWindow().close();
   }
@@ -354,20 +342,13 @@ const WatchFolderSetup = (function () {
   }
 
   function renderConfirm() {
-    const checkedMode = document.querySelector('input[name="mode"]:checked');
-    state.mode = checkedMode ? checkedMode.value : state.mode;
-    const checkedStorage = document.querySelector('input[name="storage"]:checked');
-    state.storageStrategy = checkedStorage ? checkedStorage.value : state.storageStrategy;
     $("sum-folder").textContent = state.watchFolder || "—";
     $("sum-coll").textContent = state.scopeMode === "collection"
       ? (state.syncRootLabel || "(collection)")
       : "Whole library";
-    $("sum-mode").textContent = _modeLabel(state.mode);
-    const storageEl = $("sum-storage");
-    if (storageEl) storageEl.textContent = _storageLabel(state.storageStrategy);
-    const note = $("safety-note");
-    note.className = "safety-note " + state.mode;
-    note.textContent = _modeSafetyText(state.mode);
+    // Sync mode + PDF storage are global (set once in Watch Folder settings), so
+    // the confirm step no longer restates them per folder; the static import-only
+    // safety note in the XHTML covers it.
   }
 
   // ─── Init ─────────────────────────────────────────────────────────────

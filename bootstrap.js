@@ -287,10 +287,13 @@ function _migrateToWatchMappings() {
     try { ack = user.getBoolPref("mode3LibraryDeleteAcknowledged", false); } catch (_e) { ack = false; }
     user.setCharPref("mode3AckByMapping", JSON.stringify(ack ? { legacy: true } : {}));
 
-    // Deliberately leave watchMappingsMulti = false: the migrated array is now
-    // ready, but the legacy single-root path stays authoritative until the
-    // feature is enabled. Flipping the gate then preserves behavior exactly.
-    try { Zotero.debug(`[WatchFolder] v2.9 migration: folded single-folder config into watchMappings[legacy] (scope=${mapping.scopeMode} mode=${mapping.mode}).`); } catch (_e) { /* */ }
+    // v2.10: one unified folder-list model — a configured single-root install
+    // becomes watchMappings[legacy] with the gate ON, so "1 folder" is just the
+    // list with N=1 (import-only, like every folder). This is the safe direction
+    // (import-only never deletes); Mode 2/3 are placeholders until per-mapping
+    // mirror/delete lands.
+    user.setBoolPref("watchMappingsMulti", true);
+    try { Zotero.debug(`[WatchFolder] v2.10 migration: folded single-folder config into watchMappings[legacy] + enabled the unified folder-list model (scope=${mapping.scopeMode}).`); } catch (_e) { /* */ }
   } catch (e) {
     // FAIL-CLOSED: leave watchMappings empty. getActiveMappings() then
     // synthesizes a single mapping from the legacy scalars, so the plugin keeps

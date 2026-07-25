@@ -121,10 +121,12 @@ async function onEnabledChanged() {
 export async function runSetupWizard(window) {
     if (!Services || !Services.prompt) return false;
 
-    // v2.4: prefer the single-pane XHTML wizard. Falls back to the modal
-    // sequence below if the chrome window can't open for any reason (chrome
-    // not registered, embedding context, etc.). Both paths converge on the
-    // same `_commitWizardResult` to write prefs + start services.
+    // Single unified "add a watch folder" flow — used for first-run, the prefs
+    // "＋ Add watch folder" button, and re-run. Prefer the single-pane XHTML
+    // wizard (folder → target → confirm); fall back to the modal sequence if the
+    // chrome window can't open. Both converge on `_commitWizardResult`, which
+    // APPENDS a validated mapping to `watchMappings` (sync mode + PDF storage are
+    // global settings now, so the flow never asks per folder).
     const xhtmlResult = await _runSetupWizardXHTML(window).catch((e) => {
         try { Zotero.logError(`[WatchFolder] XHTML wizard failed, falling back to modal sequence: ${e?.message ?? e}`); } catch (_) {}
         return null; // null → fall through to the modal sequence
@@ -137,70 +139,52 @@ export async function runSetupWizard(window) {
             scopeMode: xhtmlResult.scopeMode,
             syncRootKey: xhtmlResult.syncRootKey,
             syncRootLibraryID: xhtmlResult.syncRootLibraryID,
-            modeKey: xhtmlResult.mode,
-            modeLabel: _modeLabelFor(xhtmlResult.mode),
             syncRootLabel: xhtmlResult.syncRootLabel,
-            storageStrategy: xhtmlResult.storageStrategy,
         });
         return committed;
     }
 
-    // ─── Modal-sequence fallback (pre-v2.4 path) ─────────────────
-    // ─── Step 1: welcome ─────────────────────────────────────────
-    const welcomeFlags =
-          Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING
-        | Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_CANCEL
-        | Services.prompt.BUTTON_POS_0_DEFAULT;
-    const welcome = Services.prompt.confirmEx(
-        window,
-        "Watch Folder — Setup",
-        "Set up Watch Folder in 5 steps?\n\n"
-          + "1. Pick a local folder the plugin should watch\n"
-          + "2. Pick the Zotero collection imports should land in\n"
-          + "3. Pick a sync mode\n"
-          + "4. Pick where PDFs should live\n"
-          + "5. Confirm and enable\n\n"
-          + "You can re-run the wizard later from Edit → Settings → Watch Folder.",
-        welcomeFlags,
-        "Continue",
-        null, null,
-        null,
-        {},
-    );
-    if (welcome !== 0) return false;
-
-    // ─── Step 2: watch folder ────────────────────────────────────
+    // ─── Modal-sequence fallback (chrome window couldn't open) ───────────
+    // Step 1: watch folder.
     const watchFolder = await _wizardPickWatchFolder(window);
     if (!watchFolder) return false;
 
-    // ─── Step 3: sync root collection ────────────────────────────
-    const syncRootChoice = await _wizardPickSyncRoot(window);
-    if (!syncRootChoice) return false;
+    // Step 2: target — whole library OR a specific collection.
+    const targetOut = {};
+    const targetOk = Services.prompt.select(
+        window, 'Watch Folder — Target',
+        `Where should files dropped in "${watchFolder}" go?`,
+        ['The whole library (Unfiled + every collection)', 'A specific collection (subfolders become subcollections)'],
+        targetOut,
+    );
+    if (!targetOk) return false;
+    let scopeMode = 'library';
+    let syncRootKey = '';
+    let syncRootLibraryID = Zotero.Libraries.userLibraryID;
+    let syncRootLabel = 'Whole library';
+    if (targetOut.value === 1) {
+        const root = await _wizardPickSyncRoot(window);
+        if (!root) return false;
+        scopeMode = 'collection';
+        syncRootKey = root.key;
+        syncRootLibraryID = root.libraryID;
+        syncRootLabel = root.label;
+    }
 
-    // ─── Step 4: sync mode ───────────────────────────────────────
-    const modeChoice = _wizardPickMode(window);
-    if (!modeChoice) return false;
-
-    // ─── Step 5: PDF storage strategy ────────────────────────────
-    const storageChoice = _wizardPickStorageStrategy(window);
-    if (!storageChoice) return false;
-
-    // ─── Step 6: confirm ─────────────────────────────────────────
+    // Step 3: confirm.
     const confirmFlags =
           Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING
         | Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_CANCEL
         | Services.prompt.BUTTON_POS_0_DEFAULT;
-    const safetyNote = _modeSafetyNote(modeChoice.key);
     const confirm = Services.prompt.confirmEx(
         window,
         "Watch Folder — Confirm",
-        `Ready to enable:\n\n`
-          + `Watch folder: ${watchFolder}\n`
-          + `Zotero sync root: ${syncRootChoice.label}\n`
-          + `Mode: ${modeChoice.label}\n`
-          + `PDFs: ${storageChoice.label}\n\n`
-          + `${safetyNote}\n\n`
-          + `Imports will start on the next scan cycle (default every 5s). You can change any of these in Edit → Settings → Watch Folder.`,
+        `Add this watch folder?\n\n`
+          + `Folder: ${watchFolder}\n`
+          + `Target: ${syncRootLabel}\n\n`
+          + `Import only — new files are imported into Zotero; nothing on disk is moved or deleted. `
+          + `Sync mode and PDF storage are set once for all folders in Watch Folder settings. `
+          + `Imports start on the next scan cycle (default every 5s).`,
         confirmFlags,
         "Enable",
         null, null,
@@ -210,15 +194,7 @@ export async function runSetupWizard(window) {
     if (confirm !== 0) return false;
 
     const committed = await _commitWizardResult({
-        window,
-        watchFolder,
-        scopeMode: "library",
-        syncRootKey: syncRootChoice.key,
-        syncRootLibraryID: syncRootChoice.libraryID,
-        modeKey: modeChoice.key,
-        modeLabel: modeChoice.label,
-        syncRootLabel: syncRootChoice.label,
-        storageStrategy: storageChoice.key,
+        window, watchFolder, scopeMode, syncRootKey, syncRootLibraryID, syncRootLabel,
     });
     return committed;
 }
@@ -259,8 +235,6 @@ async function _runSetupWizardXHTML(parentWindow) {
                     syncRootKey: payload.syncRootKey,
                     syncRootLibraryID: payload.syncRootLibraryID,
                     syncRootLabel: payload.syncRootLabel,
-                    mode: payload.mode,
-                    storageStrategy: payload.storageStrategy,
                 });
             },
         };
@@ -306,40 +280,65 @@ async function _runSetupWizardXHTML(parentWindow) {
  * @returns {Promise<boolean>} true if committed, false if blocked.
  * @private
  */
-async function _commitWizardResult({ window, watchFolder, syncRootKey, syncRootLibraryID, modeKey, modeLabel, syncRootLabel, storageStrategy, scopeMode }) {
+async function _commitWizardResult({ window, watchFolder, syncRootKey, syncRootLibraryID, syncRootLabel, scopeMode }) {
+    // Validate the candidate against existing mappings + the Zotero data dir
+    // (overlap / unsafe-root). validateMapping subsumes the old isWatchRootUnsafe
+    // check. On a reason, alert + abort WITHOUT writing any pref.
     const dataDir = Zotero?.DataDirectory?.dir;
-    const unsafeReason = isWatchRootUnsafe(watchFolder, dataDir);
-    if (unsafeReason) {
-        try { Zotero.logError(`[WatchFolder] Setup blocked: unsafe watch root "${watchFolder}" overlaps Zotero data dir "${dataDir}" — ${unsafeReason}`); } catch (_) {}
-        try {
-            if (Services && Services.prompt) {
-                Services.prompt.alert(window || null, "Watch Folder — Unsafe folder", unsafeReason);
-            }
-        } catch (_) {}
+    const reason = validateMapping({ sourcePath: watchFolder }, readMappings(), dataDir);
+    if (reason) {
+        try { Zotero.logError(`[WatchFolder] Add folder blocked: ${reason}`); } catch (_) {}
+        try { if (Services && Services.prompt) Services.prompt.alert(window || null, "Watch Folder — Cannot add folder", reason); } catch (_) {}
         return false;
     }
-    // v2.7: new setups are whole-library by default. scopeMode 'library' ignores
-    // syncRootCollectionKey, but we still persist any picked key (harmless, and
-    // it lets a user fall back to collection scope via about:config without
-    // re-picking). The collection picker is informational in library mode.
+
     const effectiveScope = scopeMode === 'collection' ? 'collection' : 'library';
-    setPref("sourcePath", watchFolder);
-    setPref("scopeMode", effectiveScope);
-    setPref("syncRootCollectionKey", syncRootKey || "");
-    if (typeof syncRootLibraryID === 'number') setPref("syncRootLibraryID", syncRootLibraryID);
-    setPref("mode", modeKey);
-    if (storageStrategy === 'stored' || storageStrategy === 'linked_watch_folder' || storageStrategy === 'stored_plus_mirror') {
-        setPref("pdfStorageStrategy", storageStrategy);
+    const mapping = {
+        id: mintMappingId(),
+        sourcePath: watchFolder,
+        scopeMode: effectiveScope,
+        syncRootCollectionKey: effectiveScope === 'collection' ? (syncRootKey || '') : '',
+        syncRootLibraryID: (typeof syncRootLibraryID === 'number') ? syncRootLibraryID : Zotero.Libraries.userLibraryID,
+        // Sync mode + PDF storage are GLOBAL (import-only enforced today); these
+        // per-mapping fields are kept only for schema shape and are ignored.
+        mode: 'mode1',
+        pdfStorageStrategy: getPref('pdfStorageStrategy') || 'stored',
+    };
+
+    const next = readMappings();
+    // Folding: on the first mapping of a legacy single-root install, keep the
+    // existing scalar-configured folder watched alongside the new one.
+    if (next.length === 0) {
+        const legacySource = getPref('sourcePath');
+        if (legacySource && legacySource !== watchFolder) {
+            next.push({
+                id: LEGACY_MAPPING_ID,
+                sourcePath: legacySource,
+                scopeMode: getPref('scopeMode') === 'library' ? 'library' : 'collection',
+                syncRootCollectionKey: getPref('syncRootCollectionKey') || '',
+                syncRootLibraryID: getPref('syncRootLibraryID') || 1,
+                mode: 'mode1',
+                pdfStorageStrategy: getPref('pdfStorageStrategy') || 'stored',
+            });
+        }
     }
-    setPref("setupCompleted", true);
-    setPref("enabled", true);
+    next.push(mapping);
+    writeMappings(next);
+    setPref('watchMappingsMulti', true);   // one unified folder-list model
+    setPref('setupCompleted', true);
+    setPref('enabled', true);
+
     try {
-        if (watchFolderService) await watchFolderService.startWatching();
-        if (syncCoordinator) await syncCoordinator.start();
+        // Multi is import-only → keep the mode-2/3 coordinator idle; (re)start the scan loop.
+        if (syncCoordinator) await syncCoordinator.stop();
+        if (watchFolderService) {
+            watchFolderService.stopWatching();
+            await watchFolderService.startWatching();
+        }
     } catch (e) {
-        Zotero.logError(`[WatchFolder] runSetupWizard: failed to start services - ${e.message}`);
+        Zotero.logError(`[WatchFolder] add folder: failed to (re)start services - ${e?.message ?? e}`);
     }
-    Zotero.debug(`[WatchFolder] Setup wizard complete (watch=${watchFolder} scope=${effectiveScope} root=${syncRootKey || '(library)'} label=${syncRootLabel} mode=${modeKey}/${modeLabel})`);
+    Zotero.debug(`[WatchFolder] Added watch folder ${mapping.id} (watch=${watchFolder} scope=${effectiveScope} target=${syncRootLabel || (effectiveScope === 'library' ? '(whole library)' : syncRootKey)})`);
     return true;
 }
 
@@ -518,104 +517,17 @@ async function maybeShowFirstRunNudge(window) {
 }
 
 /**
- * Add ANOTHER watch folder → target mapping (multi-mapping). Reuses the same
- * folder / collection / storage pickers as the setup wizard, validates the
- * folder against the existing mappings + the Zotero data dir, appends it to
- * `watchMappings`, and switches the plugin into multi-mapping mode.
- *
- * v2.9 scope: while multiple folders are configured EVERY folder is import-only
- * (Mode 1) — mirror/delete (Mode 2/3) for multiple folders is a later hardening
- * pass; the confirm dialog says so.
+ * Add a watch folder → target mapping. Kept as a named export for back-compat,
+ * but the flow is now unified: it delegates to {@link runSetupWizard}, the single
+ * folder → target → confirm flow used by first-run, the prefs "＋ Add watch
+ * folder" button, and re-run. Sync mode + PDF storage are global (import-only
+ * enforced today), so this never asks per folder.
  *
  * @param {Window} window
  * @returns {Promise<boolean>} true if a mapping was added.
  */
 export async function runAddMappingWizard(window) {
-  if (!Services || !Services.prompt) return false;
-
-  const watchFolder = await _wizardPickWatchFolder(window);
-  if (!watchFolder) return false;
-  const dataDir = Zotero?.DataDirectory?.dir;
-  const reason = validateMapping({ sourcePath: watchFolder }, readMappings(), dataDir);
-  if (reason) {
-    try { Services.prompt.alert(window, 'Watch Folder — Cannot add folder', reason); } catch (_) {}
-    return false;
-  }
-
-  const targetOut = {};
-  const targetOk = Services.prompt.select(
-    window, 'Watch Folder — Target',
-    `Where should files dropped in "${watchFolder}" go?`,
-    ['A specific collection (subfolders become subcollections)', 'The whole library (Unfiled + every collection)'],
-    targetOut,
-  );
-  if (!targetOk) return false;
-  let scopeMode, syncRootKey = '', syncRootLibraryID = Zotero.Libraries.userLibraryID, targetLabel;
-  if (targetOut.value === 0) {
-    const root = await _wizardPickSyncRoot(window);
-    if (!root) return false;
-    scopeMode = 'collection'; syncRootKey = root.key; syncRootLibraryID = root.libraryID; targetLabel = root.label;
-  } else {
-    scopeMode = 'library'; targetLabel = '(whole library)';
-  }
-
-  const storageChoice = _wizardPickStorageStrategy(window);
-  if (!storageChoice) return false;
-
-  const confirmFlags =
-        Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING
-      | Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_CANCEL
-      | Services.prompt.BUTTON_POS_0_DEFAULT;
-  const confirm = Services.prompt.confirmEx(
-    window, 'Watch Folder — Add folder',
-    `Add this watch folder?\n\n`
-      + `Folder: ${watchFolder}\n`
-      + `Target: ${targetLabel}\n`
-      + `PDFs: ${storageChoice.label}\n\n`
-      + `Note: with multiple watch folders, every folder is IMPORT-ONLY — new files are imported, `
-      + `but nothing is moved or deleted (mirror/delete across multiple folders is coming later). `
-      + `An existing single-folder mirror/delete setup switches to import-only while multiple folders are configured.`,
-    confirmFlags, 'Add folder', null, null, null, {},
-  );
-  if (confirm !== 0) return false;
-
-  const mapping = {
-    id: mintMappingId(), sourcePath: watchFolder, scopeMode,
-    syncRootCollectionKey: syncRootKey, syncRootLibraryID, mode: 'mode1',
-    pdfStorageStrategy: storageChoice.key,
-  };
-  const next = readMappings();
-  // First added mapping: fold the existing single-folder scalar config in as a
-  // 'legacy' entry so it keeps being watched alongside the new one.
-  if (next.length === 0) {
-    const legacySource = getPref('sourcePath');
-    if (legacySource && legacySource !== watchFolder) {
-      next.push({
-        id: LEGACY_MAPPING_ID, sourcePath: legacySource,
-        scopeMode: getPref('scopeMode') === 'library' ? 'library' : 'collection',
-        syncRootCollectionKey: getPref('syncRootCollectionKey') || '',
-        syncRootLibraryID: getPref('syncRootLibraryID') || 1,
-        mode: 'mode1', pdfStorageStrategy: getPref('pdfStorageStrategy') || 'stored',
-      });
-    }
-  }
-  next.push(mapping);
-  writeMappings(next);
-  setPref('watchMappingsMulti', true);
-  setPref('setupCompleted', true);
-  setPref('enabled', true);
-
-  try {
-    if (syncCoordinator) await syncCoordinator.stop();      // multi → coordinator idle
-    if (watchFolderService) {
-      watchFolderService.stopWatching();
-      await watchFolderService.startWatching();
-    }
-  } catch (e) {
-    Zotero.logError(`[WatchFolder] runAddMappingWizard: restart failed - ${e?.message ?? e}`);
-  }
-  Zotero.debug(`[WatchFolder] Added mapping ${mapping.id} (${watchFolder} → ${targetLabel}); multi-mapping ON`);
-  return true;
+  return runSetupWizard(window);
 }
 
 /**
