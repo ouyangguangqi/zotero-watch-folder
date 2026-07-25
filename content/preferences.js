@@ -1075,13 +1075,37 @@
         const mode = getPref('mode') || 'mode1';
         const strategy = getStorageStrategyPref();
 
+        // Multi-mapping: when several folders are configured the single-root
+        // sourcePath/scope/mode prefs no longer describe what's being watched, so
+        // read the live mapping set instead (the scan loop watches ALL of them).
+        let multiActive = false;
+        let mappingList = [];
+        try {
+            const m = Zotero.WatchFolder && Zotero.WatchFolder.mappings;
+            if (m && typeof m.isMultiMappingActive === 'function' && m.isMultiMappingActive()) {
+                multiActive = true;
+                mappingList = (typeof m.getActiveMappings === 'function') ? m.getActiveMappings() : [];
+            }
+        } catch (_e) { /* fall back to single-root rendering */ }
+
         // State pill — Not set up → Paused → Watching.
         let state, label;
-        if (!setupCompleted || !sourcePath) { state = 'is-unset'; label = 'Not set up'; }
+        const configured = multiActive ? mappingList.length > 0 : (setupCompleted && !!sourcePath);
+        if (!configured) { state = 'is-unset'; label = 'Not set up'; }
         else if (!enabled) { state = 'is-paused'; label = 'Paused'; }
         else { state = 'is-watching'; label = 'Watching'; }
         pill.className = 'wf-pill ' + state;
         pill.textContent = label;
+
+        if (multiActive) {
+            // Summary + detail describe the whole set; the per-folder targets live
+            // in the "Multiple watch folders" card below.
+            const n = mappingList.length;
+            summary.textContent = `${n} folder${n === 1 ? '' : 's'} → per-folder targets`;
+            detail.textContent = 'Import only (multiple folders) · targets set per folder';
+            refreshAttentionStrip();
+            return;
+        }
 
         // Summary — <folder> → <target>.
         const folderName = sourcePath ? _basename(sourcePath) : 'no folder yet';

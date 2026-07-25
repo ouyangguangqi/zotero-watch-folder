@@ -255,6 +255,7 @@ async function _runSetupWizardXHTML(parentWindow) {
                     opened: true,
                     canceled: false,
                     watchFolder: payload.watchFolder,
+                    scopeMode: payload.scopeMode,
                     syncRootKey: payload.syncRootKey,
                     syncRootLibraryID: payload.syncRootLibraryID,
                     syncRootLabel: payload.syncRootLabel,

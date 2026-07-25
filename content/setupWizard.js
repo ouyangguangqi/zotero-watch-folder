@@ -65,6 +65,7 @@ const WatchFolderSetup = (function () {
   const state = {
     step: 1,
     watchFolder: "",
+    scopeMode: "library",
     syncRootKey: "",
     syncRootLibraryID: 1,
     syncRootLabel: "",
@@ -112,8 +113,10 @@ const WatchFolderSetup = (function () {
       enable.setAttribute("hidden", "hidden");
     }
 
-    // Per-step entry hooks. Step 2 is now an informational whole-library
-    // explainer (library scope is the only model) — no collection to populate.
+    // Per-step entry hooks. Step 2 lets the user choose whole-library scope or a
+    // specific sync-root collection; the collection list is populated lazily the
+    // first time "A specific collection" is selected.
+    if (n === 2) _syncScopePicker();
     if (n === 5) renderConfirm();
   }
 
@@ -127,7 +130,13 @@ const WatchFolderSetup = (function () {
       return true;
     }
     if (n === 2) {
-      // Whole-library scope — nothing to pick; the panel is informational.
+      const checked = document.querySelector('input[name="scope"]:checked');
+      state.scopeMode = checked && checked.value === "collection" ? "collection" : "library";
+      if (state.scopeMode === "collection" && !state.syncRootKey) {
+        $("coll-error").textContent = "Pick a collection to continue, or choose “Whole library” above.";
+        return false;
+      }
+      $("coll-error").textContent = "";
       return true;
     }
     if (n === 3) {
@@ -158,15 +167,16 @@ const WatchFolderSetup = (function () {
   }
 
   function enable() {
+    if (!validateStep(2)) { showStep(2); return; }
     if (!validateStep(3)) return;
     if (!validateStep(4)) return;
     _onResult({
       canceled: false,
       watchFolder: state.watchFolder,
-      scopeMode: "library",
-      syncRootKey: state.syncRootKey,
+      scopeMode: state.scopeMode,
+      syncRootKey: state.scopeMode === "collection" ? state.syncRootKey : "",
       syncRootLibraryID: state.syncRootLibraryID,
-      syncRootLabel: state.syncRootLabel,
+      syncRootLabel: state.scopeMode === "collection" ? state.syncRootLabel : "Whole library",
       mode: state.mode,
       storageStrategy: state.storageStrategy,
     });
@@ -195,6 +205,40 @@ const WatchFolderSetup = (function () {
     } catch (e) {
       $("folder-error").textContent = `Folder picker error: ${e.message}`;
     }
+  }
+
+  // ─── Step 2: scope choice (whole library vs. one collection) ──────────
+
+  /**
+   * Wire the scope radios and show/hide the collection picker. Populates the
+   * collection list lazily the first time "A specific collection" is active, so
+   * an all-library setup never pays the enumeration cost. Idempotent — safe to
+   * call on every entry to step 2.
+   */
+  function _syncScopePicker() {
+    const radios = document.querySelectorAll('input[name="scope"]');
+    const picker = $("coll-picker");
+    const apply = () => {
+      const checked = document.querySelector('input[name="scope"]:checked');
+      const isCollection = !!(checked && checked.value === "collection");
+      state.scopeMode = isCollection ? "collection" : "library";
+      if (picker) picker.hidden = !isCollection;
+      if (isCollection) {
+        populateCollections();
+      } else {
+        // Reverting to whole-library clears any stale collection pick so the
+        // confirm/summary and committed prefs stay consistent.
+        state.syncRootKey = "";
+        state.syncRootLabel = "";
+        $("coll-error").textContent = "";
+      }
+    };
+    radios.forEach((r) => {
+      if (r.dataset.wired === "1") return;
+      r.addEventListener("change", apply);
+      r.dataset.wired = "1";
+    });
+    apply();
   }
 
   // ─── Step 2: collection list ──────────────────────────────────────────
@@ -315,7 +359,9 @@ const WatchFolderSetup = (function () {
     const checkedStorage = document.querySelector('input[name="storage"]:checked');
     state.storageStrategy = checkedStorage ? checkedStorage.value : state.storageStrategy;
     $("sum-folder").textContent = state.watchFolder || "—";
-    $("sum-coll").textContent = "Whole library";
+    $("sum-coll").textContent = state.scopeMode === "collection"
+      ? (state.syncRootLabel || "(collection)")
+      : "Whole library";
     $("sum-mode").textContent = _modeLabel(state.mode);
     const storageEl = $("sum-storage");
     if (storageEl) storageEl.textContent = _storageLabel(state.storageStrategy);

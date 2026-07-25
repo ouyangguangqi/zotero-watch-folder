@@ -17,7 +17,7 @@
  *   UT-095: RST.5 re-attach under living parent
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../../content/utils.mjs', () => ({
   getPref: vi.fn(),
@@ -3227,6 +3227,75 @@ describe('UT-608: _scan skips the folder-deletion notify when watch root is unav
     expect(arg.watchRoot).toBe('/watch');
     expect(arg.onDiskAbsDirs instanceof Set).toBe(true);
     expect(arg.onDiskAbsDirs.has('/watch')).toBe(true);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// UT-609 (MULTI): _scan iterates EVERY active mapping, not just the first.
+// Regression guard for the "only the first folder is watched" report — the
+// orchestrator loop must call _scanMapping once per mapping each cycle, each
+// with that mapping's own ctx (sourcePath + id).
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('UT-609: _scan polls all configured mappings', () => {
+  let service;
+  let watchFolderMod;
+  let mappingsMod;
+
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    const utils = await import('../../content/utils.mjs');
+    utils.getPref.mockImplementation(() => undefined);
+
+    mappingsMod = await import('../../content/mappings.mjs');
+    watchFolderMod = await import('../../content/watchFolder.mjs');
+    service = new watchFolderMod.WatchFolderService();
+    service._trackingStore = { isDirty: false, save: vi.fn(async () => {}) };
+    globalThis.Zotero.debug = vi.fn();
+    globalThis.Zotero.logError = vi.fn();
+  });
+
+  afterEach(() => {
+    mappingsMod.__test_setActiveMappings(null);
+  });
+
+  it('calls _scanMapping once per mapping, with each mapping ctx', async () => {
+    const A = { id: 'aaaa1111', sourcePath: '/watch/A', scopeMode: 'library', syncRootCollectionKey: '', syncRootLibraryID: 1, mode: 'mode1', pdfStorageStrategy: 'stored' };
+    const B = { id: 'bbbb2222', sourcePath: '/watch/B', scopeMode: 'collection', syncRootCollectionKey: 'COLL1234', syncRootLibraryID: 1, mode: 'mode1', pdfStorageStrategy: 'stored' };
+    const C = { id: 'cccc3333', sourcePath: '/watch/C', scopeMode: 'library', syncRootCollectionKey: '', syncRootLibraryID: 1, mode: 'mode1', pdfStorageStrategy: 'stored' };
+    mappingsMod.__test_setActiveMappings([A, B, C]);
+
+    const seen = [];
+    vi.spyOn(service, '_scanMapping').mockImplementation(async (ctx) => {
+      seen.push({ id: ctx.id, sourcePath: ctx.sourcePath });
+      return 0;
+    });
+
+    await service._scan();
+
+    expect(service._scanMapping).toHaveBeenCalledTimes(3);
+    expect(seen).toEqual([
+      { id: 'aaaa1111', sourcePath: '/watch/A' },
+      { id: 'bbbb2222', sourcePath: '/watch/B' },
+      { id: 'cccc3333', sourcePath: '/watch/C' },
+    ]);
+  });
+
+  it('one mapping throwing does not stop the others from being scanned', async () => {
+    const A = { id: 'aaaa1111', sourcePath: '/watch/A', scopeMode: 'library', syncRootCollectionKey: '', syncRootLibraryID: 1, mode: 'mode1', pdfStorageStrategy: 'stored' };
+    const B = { id: 'bbbb2222', sourcePath: '/watch/B', scopeMode: 'library', syncRootCollectionKey: '', syncRootLibraryID: 1, mode: 'mode1', pdfStorageStrategy: 'stored' };
+    mappingsMod.__test_setActiveMappings([A, B]);
+
+    const seen = [];
+    vi.spyOn(service, '_scanMapping').mockImplementation(async (ctx) => {
+      seen.push(ctx.id);
+      if (ctx.id === 'aaaa1111') throw new Error('boom');
+      return 0;
+    });
+
+    await service._scan();
+
+    expect(seen).toEqual(['aaaa1111', 'bbbb2222']);
   });
 });
 
