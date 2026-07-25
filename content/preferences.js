@@ -1709,6 +1709,15 @@
             const head = document.createElement('div');
             head.className = 'wf-fitem-head';
 
+            // Left = the watched FOLDER; right = its Zotero TARGET. Small captions
+            // make the direction unambiguous (both may share a name, e.g. test1→test1).
+            const isLib = h.scopeMode === 'library';
+
+            const fCap = document.createElement('span');
+            fCap.className = 'wf-fcap';
+            fCap.textContent = 'Folder';
+            head.appendChild(fCap);
+
             const name = document.createElement('span');
             name.className = 'wf-fitem-name';
             name.textContent = _basename(h.sourcePath) || h.sourcePath || '(folder)';
@@ -1719,19 +1728,36 @@
             arrow.textContent = '→';
             head.appendChild(arrow);
 
+            const tCap = document.createElement('span');
+            tCap.className = 'wf-fcap';
+            tCap.textContent = isLib ? 'Library' : 'Collection';
+            head.appendChild(tCap);
+
             const target = document.createElement('span');
             target.className = 'wf-fitem-target';
-            target.textContent = h.targetLabel || (h.scopeMode === 'library' ? '(whole library)' : '(collection)');
+            target.textContent = h.targetLabel || (isLib ? '(whole library)' : '(collection)');
             head.appendChild(target);
 
-            const chip = document.createElement('span');
-            chip.className = 'wf-fchip ' + (h.ok ? 'ok' : 'warn');
-            chip.textContent = h.ok
-                ? 'Watching'
-                : (h.reason === 'trashed' ? '⏸ target in Trash'
+            // Only surface a chip when something is WRONG (paused). "Watching" is
+            // already shown once in the header — no need to repeat it per row.
+            if (!h.ok) {
+                const chip = document.createElement('span');
+                chip.className = 'wf-fchip warn';
+                chip.textContent = h.reason === 'trashed' ? '⏸ target in Trash'
                     : h.reason === 'missing' ? '⏸ target missing'
-                    : '⏸ paused');
-            head.appendChild(chip);
+                    : '⏸ paused';
+                head.appendChild(chip);
+            }
+
+            // Per-row Remove button (small, right-aligned).
+            const rm = document.createElement('button');
+            rm.className = 'wf-fremove';
+            rm.setAttribute('type', 'button');
+            rm.textContent = 'Remove';
+            rm.setAttribute('title', 'Stop watching this folder');
+            rm.addEventListener('click', () => { removeWatchFolderById(h.id); });
+            head.appendChild(rm);
+
             item.appendChild(head);
 
             const path = document.createElement('div');
@@ -1777,6 +1803,22 @@
         refreshMappingsDisplay();
     }
 
+    /** Remove ONE mapping by id (the per-row "Remove" button in the folder list). */
+    async function removeWatchFolderById(id) {
+        const fn = Zotero.WatchFolder && Zotero.WatchFolder.removeMappingById;
+        if (typeof fn !== 'function') {
+            Services.prompt.alert(window, 'Watch Folder', 'Not available — plugin not fully loaded?');
+            return;
+        }
+        try {
+            await fn(window, id);
+        } catch (e) {
+            Services.prompt.alert(window, 'Watch Folder', `Error: ${e.message}`);
+        }
+        refreshStatusHeader();
+        refreshMappingsDisplay();
+    }
+
     // Expose to window so oncommand attributes in the XHTML can reach these.
     window.WatchFolderPrefs = {
         browseForFolder,
@@ -1810,6 +1852,7 @@
         // Multi-mapping (import-only): add / remove additional watch folders.
         addWatchFolder,
         removeWatchFolder,
+        removeWatchFolderById,
         onLoad: init,
     };
 

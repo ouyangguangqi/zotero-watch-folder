@@ -542,7 +542,7 @@ export async function removeMappingInteractive(window) {
   if (!Services || !Services.prompt) return false;
   const list = readMappings();
   if (list.length === 0) {
-    try { Services.prompt.alert(window, 'Watch Folder', 'No additional watch folders are configured.'); } catch (_) {}
+    try { Services.prompt.alert(window, 'Watch Folder', 'No watch folders are configured.'); } catch (_) {}
     return false;
   }
   const labels = list.map((m) => `${m.sourcePath}  →  ${m.scopeMode === 'library' ? '(whole library)' : (m.syncRootCollectionKey || '(collection)')}`);
@@ -553,7 +553,42 @@ export async function removeMappingInteractive(window) {
   if (!ok) return false;
   const victim = list[out.value];
   if (!victim) return false;
+  return _removeMappingById(victim.id);
+}
 
+/**
+ * Remove one mapping by id, with a confirm. Used by the per-row "Remove" button
+ * in the prefs "Watch folders" list. Files already imported into Zotero are kept.
+ * @param {Window} window
+ * @param {string} id
+ * @returns {Promise<boolean>}
+ */
+export async function removeMappingById(window, id) {
+  if (!Services || !Services.prompt || !id) return false;
+  const victim = readMappings().find((m) => m.id === id);
+  if (!victim) {
+    try { Services.prompt.alert(window, 'Watch Folder', 'That watch folder is no longer configured.'); } catch (_) {}
+    return false;
+  }
+  const target = victim.scopeMode === 'library' ? '(whole library)' : (victim.syncRootCollectionKey || '(collection)');
+  const ok = Services.prompt.confirm(window, 'Remove watch folder?',
+    `Stop watching:\n${victim.sourcePath}\n→ ${target}\n\n`
+    + 'Files already imported into Zotero are kept — only this watch folder and its local tracking records are removed.');
+  if (!ok) return false;
+  return _removeMappingById(id);
+}
+
+/**
+ * Shared removal: purge the mapping's tracking records, drop it from
+ * `watchMappings`, and restart the scan loop. Stays in the unified folder-list
+ * model at zero folders (never flips the gate off — that would resurrect the
+ * legacy single-root scalars).
+ * @private
+ */
+async function _removeMappingById(id) {
+  const list = readMappings();
+  const victim = list.find((m) => m.id === id);
+  if (!victim) return false;
   try {
     const store = getTrackingStore();
     if (store && typeof store.getAllOfType === 'function') {
@@ -566,16 +601,11 @@ export async function removeMappingInteractive(window) {
       if (typeof store.save === 'function') await store.save();
     }
   } catch (e) {
-    Zotero.logError(`[WatchFolder] removeMappingInteractive: purge failed - ${e?.message ?? e}`);
+    Zotero.logError(`[WatchFolder] removeMapping: purge failed - ${e?.message ?? e}`);
   }
 
   const remaining = list.filter((m) => m.id !== victim.id);
   writeMappings(remaining);
-  // Stay in the unified folder-list model even at zero folders — do NOT flip
-  // watchMappingsMulti off. Flipping it off would make getActiveMappings fall
-  // back to the legacy single-root scalars (which may point at a since-deleted
-  // collection), silently resurrecting a phantom watch folder. Empty list =
-  // watch nothing.
   if (remaining.length === 0) setPref('setupCompleted', false);
   try {
     if (watchFolderService) {
@@ -583,7 +613,7 @@ export async function removeMappingInteractive(window) {
       await watchFolderService.startWatching();
     }
   } catch (e) {
-    Zotero.logError(`[WatchFolder] removeMappingInteractive: restart failed - ${e?.message ?? e}`);
+    Zotero.logError(`[WatchFolder] removeMapping: restart failed - ${e?.message ?? e}`);
   }
   Zotero.debug(`[WatchFolder] Removed mapping ${victim.id}; ${remaining.length} remaining`);
   return true;

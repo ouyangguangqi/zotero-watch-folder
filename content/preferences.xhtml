@@ -79,19 +79,29 @@
     .wf-fitem { border: 1px solid rgba(127,127,127,0.30); border-radius: 6px;
                 padding: 8px 11px; margin: 6px 0; background: rgba(127,127,127,0.04); }
     .wf-fitem-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+    .wf-fcap { font-size: 0.68em; text-transform: uppercase; letter-spacing: 0.06em;
+               opacity: 0.55; font-weight: 600; }
     .wf-fitem-name { font-weight: 600; }
-    .wf-fitem-arrow { opacity: 0.55; }
-    .wf-fitem-target { color: #4072b8; }
-    .wf-fitem-path { font-size: 0.85em; opacity: 0.62; margin-top: 2px;
+    .wf-fitem-arrow { opacity: 0.55; margin: 0 2px; }
+    .wf-fitem-target { color: #4072b8; font-weight: 600; }
+    .wf-fitem-path { font-size: 0.85em; opacity: 0.62; margin-top: 3px;
                      word-break: break-all; font-family: ui-monospace, Menlo, monospace; }
-    .wf-fchip { margin-left: auto; font-size: 0.8em; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
-    .wf-fchip.ok    { color: #1a7f37; background: rgba(26,127,55,0.14); }
+    .wf-fchip { margin-left: 6px; font-size: 0.8em; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
     .wf-fchip.warn  { color: #9a6700; background: rgba(154,103,0,0.18); }
+    .wf-fremove { margin-left: auto; font-size: 0.82em; padding: 2px 10px; border-radius: 6px;
+                  border: 1px solid rgba(127,127,127,0.40); background: transparent;
+                  color: inherit; opacity: 0.75; cursor: pointer; }
+    .wf-fremove:hover { opacity: 1; border-color: #c0392b; color: #c0392b;
+                        background: rgba(192,57,43,0.08); }
   </html:style>
 
   <!-- ─── Persistent status header ───────────────────────────────── -->
   <vbox id="watch-folder-statusbar" class="wf-statusbar">
     <hbox align="center">
+      <checkbox id="watch-folder-enabled" label="Enable monitoring"
+                tooltiptext="Turns watching on or off for all watch folders"
+                preference="extensions.zotero.watchFolder.enabled"
+                style="margin-right: 10px;"/>
       <html:span id="watch-folder-status-pill" class="wf-pill is-unset"/>
       <html:span id="watch-folder-status-summary" class="wf-status-summary"/>
       <spacer flex="1"/>
@@ -139,15 +149,6 @@
   <vbox class="wf-tabpanel" id="wf-tabpanel-general" data-tab="general">
     <html:p data-l10n-id="watch-folder-pref-about-blurb" class="wf-lede"/>
 
-    <vbox class="wf-card">
-      <hbox align="center" class="wf-row">
-        <label data-l10n-id="watch-folder-pref-enabled" control="watch-folder-enabled"/>
-        <checkbox id="watch-folder-enabled"
-                  preference="extensions.zotero.watchFolder.enabled"/>
-      </hbox>
-      <html:p class="wf-desc" style="opacity: 0.85; margin: 2px 0 0 0;">Turns watching on or off for <html:b>all</html:b> watch folders below.</html:p>
-    </vbox>
-
     <!-- Watch folders: the list of (folder → target) mappings. Each folder maps
          to a specific collection or the whole library. -->
     <vbox class="wf-card">
@@ -158,8 +159,6 @@
       <hbox align="center" class="wf-btnrow">
         <button id="watch-folder-add-mapping-btn" label="＋ Add watch folder…"
                 oncommand="WatchFolderPrefs.addWatchFolder()"/>
-        <button id="watch-folder-remove-mapping-btn" label="Remove a watch folder…"
-                oncommand="WatchFolderPrefs.removeWatchFolder()"/>
       </hbox>
     </vbox>
 
