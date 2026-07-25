@@ -382,7 +382,7 @@ async function _wizardPickSyncRoot(window) {
         return null;
     }
     const usable = collections
-        .filter((c) => !c.isVirtual)
+        .filter((c) => !c.isVirtual && !c.deleted)
         .map((c) => ({ key: c.key, label: _displayPath(c), libraryID }))
         .sort((a, b) => a.label.localeCompare(b.label));
     if (usable.length === 0) {
@@ -684,6 +684,47 @@ export function describeMappings() {
   return `${ms.length} folder(s):\n` + ms.map((m) =>
     `• ${m.sourcePath} → ${m.scopeMode === 'library' ? '(whole library)' : (m.syncRootCollectionKey || '(collection)')} [import-only]`,
   ).join('\n');
+}
+
+/**
+ * Health of each active mapping's Zotero target — so the prefs pane can show a
+ * "Paused" state instead of a misleading "Watching" when a target collection is
+ * gone or in the Trash (import fail-closed-pauses on such a target, see
+ * canonicalPath.resolveSyncRoot). Synchronous: reads live Zotero + prefs, no
+ * disk/await. Works for single-root (one synthesized mapping) and multi.
+ *
+ * @returns {Array<{id:string, sourcePath:string, scopeMode:string, targetLabel:string, ok:boolean, reason:(null|'trashed'|'missing'|'library-unavailable')}>}
+ */
+export function getMappingHealth() {
+  const out = [];
+  const userLib = (Zotero.Libraries && Zotero.Libraries.userLibraryID) || 1;
+  for (const m of getActiveMappings()) {
+    if (!m || !m.sourcePath) continue;
+    let ok = true;
+    let reason = null;
+    let targetLabel = '(whole library)';
+    const libraryID = m.syncRootLibraryID || userLib;
+    try {
+      if (m.scopeMode === 'library') {
+        const lib = (Zotero.Libraries && typeof Zotero.Libraries.get === 'function')
+          ? Zotero.Libraries.get(libraryID) : true;
+        if (!lib) { ok = false; reason = 'library-unavailable'; }
+      } else {
+        const key = m.syncRootCollectionKey;
+        const col = key ? Zotero.Collections.getByLibraryAndKey(libraryID, key) : null;
+        if (!col) { ok = false; reason = 'missing'; targetLabel = '(no collection set)'; }
+        else if (col.deleted) { ok = false; reason = 'trashed'; targetLabel = col.name; }
+        else { targetLabel = col.name; }
+      }
+    } catch (_e) {
+      // A thrown lookup means we can't confirm the target is healthy — treat as
+      // blocked (conservative), matching the fail-closed import pause.
+      ok = false;
+      reason = reason || 'missing';
+    }
+    out.push({ id: m.id, sourcePath: m.sourcePath, scopeMode: m.scopeMode, targetLabel, ok, reason });
+  }
+  return out;
 }
 
 export const hooks = {

@@ -1056,6 +1056,33 @@
     };
 
     /**
+     * Active mappings whose Zotero target is blocked (collection trashed/missing,
+     * or library unavailable) — from the bundle's getMappingHealth(). These cause
+     * imports to fail-closed-pause, so the UI must surface them rather than show a
+     * misleading "Watching". Best-effort: returns [] if the bundle isn't reachable.
+     * @returns {Array<{id,sourcePath,targetLabel,ok,reason}>}
+     */
+    function blockedMappings() {
+        try {
+            const fn = Zotero.WatchFolder && Zotero.WatchFolder.getMappingHealth;
+            if (typeof fn !== 'function') return [];
+            return (fn() || []).filter((h) => h && h.ok === false);
+        } catch (_e) {
+            return [];
+        }
+    }
+
+    /** One-line summary of a blocked-target condition for the status/attention UI. */
+    function blockedSummaryText(blocked) {
+        const n = blocked.length;
+        const noun = n === 1 ? 'folder' : 'folders';
+        const cause = blocked.some((b) => b.reason === 'trashed')
+            ? 'target collection is in the Trash'
+            : 'target collection is missing';
+        return `⏸ ${n} ${noun} paused — ${cause}`;
+    }
+
+    /**
      * Refresh the persistent status header: the state pill (Not set up /
      * Paused / Watching), the "<folder> → <target>" summary, the
      * "<mode> · <storage>" detail line, and the attention strip. All reads
@@ -1094,15 +1121,26 @@
         if (!configured) { state = 'is-unset'; label = 'Not set up'; }
         else if (!enabled) { state = 'is-paused'; label = 'Paused'; }
         else { state = 'is-watching'; label = 'Watching'; }
+
+        // Blocked target (collection trashed/missing) → show Paused instead of a
+        // misleading "Watching", even while enabled. The scan silently pauses on
+        // such a target, so this is the only place the user would learn why.
+        const blocked = configured && enabled ? blockedMappings() : [];
+        if (blocked.length > 0) { state = 'is-paused'; label = 'Paused'; }
         pill.className = 'wf-pill ' + state;
         pill.textContent = label;
 
         if (multiActive) {
             // Summary + detail describe the whole set; the per-folder targets live
             // in the "Multiple watch folders" card below.
-            const n = mappingList.length;
-            summary.textContent = `${n} folder${n === 1 ? '' : 's'} → per-folder targets`;
-            detail.textContent = 'Import only (multiple folders) · targets set per folder';
+            if (blocked.length > 0) {
+                summary.textContent = blockedSummaryText(blocked);
+                detail.textContent = 'Restore the collection in Zotero’s Trash, or remove that folder and re-add it with a live target.';
+            } else {
+                const n = mappingList.length;
+                summary.textContent = `${n} folder${n === 1 ? '' : 's'} → per-folder targets`;
+                detail.textContent = 'Import only (multiple folders) · targets set per folder';
+            }
             refreshAttentionStrip();
             return;
         }
@@ -1121,10 +1159,14 @@
                 } catch (_e) { /* leave default */ }
             }
         }
-        summary.textContent = `${folderName} → ${target}`;
-
-        // Detail — <mode> · <storage>.
-        detail.textContent = `${STATUS_MODE_LABELS[mode] || mode} · ${STATUS_STORAGE_LABELS[strategy] || strategy}`;
+        if (blocked.length > 0) {
+            summary.textContent = blockedSummaryText(blocked);
+            detail.textContent = 'Restore the collection in Zotero’s Trash, or re-run the setup wizard to pick a live target.';
+        } else {
+            summary.textContent = `${folderName} → ${target}`;
+            // Detail — <mode> · <storage>.
+            detail.textContent = `${STATUS_MODE_LABELS[mode] || mode} · ${STATUS_STORAGE_LABELS[strategy] || strategy}`;
+        }
 
         refreshAttentionStrip();
     }
@@ -1158,10 +1200,12 @@
         }
 
         const parts = [];
+        const blocked = blockedMappings();
+        if (blocked.length) parts.push(`${blocked.length} paused (target in Trash)`);
         if (warnings) parts.push(`${warnings} warning${warnings === 1 ? '' : 's'}`);
         if (suppressed) parts.push(`${suppressed} suppressed`);
         if (conflicted) parts.push(`${conflicted} conflict-blocked`);
-        const total = warnings + suppressed + conflicted;
+        const total = blocked.length + warnings + suppressed + conflicted;
         if (strip) strip.hidden = total === 0;
         if (text) text.textContent = total === 0 ? '' : `⚠ ${parts.join(' · ')} — review in Maintenance →`;
 
@@ -1286,9 +1330,10 @@
                 `Could not enumerate collections: ${e.message}`);
             return;
         }
-        // Build sorted, path-labeled options. Skip virtual collections.
+        // Build sorted, path-labeled options. Skip virtual + trashed collections
+        // (a trashed sync root pauses all imports — never let one be re-picked).
         const usable = collections
-            .filter(c => !c.isVirtual)
+            .filter(c => !c.isVirtual && !c.deleted)
             .map(c => ({ key: c.key, label: collectionDisplayPath(c) }))
             .sort((a, b) => a.label.localeCompare(b.label));
         if (usable.length === 0) {
