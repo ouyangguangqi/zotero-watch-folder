@@ -247,6 +247,13 @@ describe('UT-504: add triggers moveItem when canonical changes', () => {
     // collectionKeyToRelativePath, the disk fn is never called here and this
     // assertion fails — keeping the live-path fix from silently rotting.
     expect(collectionKeyToDiskRelativePath).toHaveBeenCalledWith('NEWC', null);
+    // Regression: the canonical CHOICE must also be scoped by the owning-mapping
+    // ctx (4th arg), not just the disk-path resolve. Pre-fix this was a 3-arg
+    // call, so chooseCanonicalCollection judged candidacy against the GLOBAL
+    // scope. Legacy single-root passes ctx=null (multi passes the mapping).
+    expect(chooseCanonicalCollection).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), expect.anything(), null,
+    );
   });
 
   it('does NOT emit moveItem when newCanonical equals current', async () => {

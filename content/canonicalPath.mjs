@@ -606,7 +606,7 @@ export async function chooseCanonicalCollection(item, syncRootCollection, opts =
     const c = Zotero.Collections.get(id);
     if (!c) continue;
     if (isSpecialCollection(c)) continue;
-    const relPath = await collectionKeyToRelativePath(c.key);
+    const relPath = await collectionKeyToRelativePath(c.key, ctx);
     if (relPath === null) continue; // not under sync root
     candidates.push({ collection: c, relPath });
   }

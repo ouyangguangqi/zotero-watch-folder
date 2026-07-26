@@ -249,7 +249,7 @@ async function _handleRemove({ record, attachmentKey, collection, item, syncRoot
 async function _recomputeCanonicalIfChanged({ record, item, syncRoot, ctx }) {
   const newCanonical = await chooseCanonicalCollection(item, syncRoot.collection, {
     existingTrackingRecord: record,
-  });
+  }, ctx);
   if (!newCanonical) return;
 
   // Library scope: chooseCanonicalCollection may return the UNFILED sentinel
