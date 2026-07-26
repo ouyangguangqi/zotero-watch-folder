@@ -16,6 +16,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   LEGACY_MAPPING_ID,
   isMultiMappingActive,
+  effectiveGlobalMode,
   synthesizeLegacyMapping,
   getActiveMappings,
   getMappingById,
@@ -246,5 +247,29 @@ describe('UT-M8: mintMappingId', () => {
     const id = mintMappingId();
     expect(typeof id).toBe('string');
     expect(id.length).toBeGreaterThan(0);
+  });
+});
+
+// ─── UT-M9 ───────────────────────────────────────────────────────────────
+describe('UT-M9: effectiveGlobalMode (folder-list clamp)', () => {
+  it('single-root (multi off) returns the configured mode verbatim', () => {
+    installPrefs({ mode: 'mode3' });
+    expect(effectiveGlobalMode()).toBe('mode3');
+    installPrefs({ mode: 'mode2' });
+    expect(effectiveGlobalMode()).toBe('mode2');
+  });
+  it('defaults to mode1 when unset', () => {
+    installPrefs({});
+    expect(effectiveGlobalMode()).toBe('mode1');
+  });
+  it('multi active keeps mode1 and mode2 as-is', () => {
+    installPrefs({ watchMappingsMulti: true, mode: 'mode1' });
+    expect(effectiveGlobalMode()).toBe('mode1');
+    installPrefs({ watchMappingsMulti: true, mode: 'mode2' });
+    expect(effectiveGlobalMode()).toBe('mode2');
+  });
+  it('multi active CLAMPS mode3 → mode2 (deletes deferred to Stage B)', () => {
+    installPrefs({ watchMappingsMulti: true, mode: 'mode3' });
+    expect(effectiveGlobalMode()).toBe('mode2');
   });
 });

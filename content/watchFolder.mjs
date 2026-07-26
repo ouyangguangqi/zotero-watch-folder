@@ -35,6 +35,7 @@ import {
   getMappingById,
   synthesizeLegacyMapping,
   isMultiMappingActive,
+  effectiveGlobalMode,
   LEGACY_MAPPING_ID,
 } from './mappings.mjs';
 
@@ -125,17 +126,24 @@ export class WatchFolderService {
   }
 
   /**
-   * Effective sync mode for a mapping. While the multi-mapping feature is on,
-   * EVERY mapping is import-only (Mode 1) — the per-mapping mirror/delete paths
-   * are deferred, so a multi-folder setup can never trash a file or item. In
-   * single-root mode this returns the configured mode unchanged, so Mode 2/3
-   * behavior is fully preserved for existing installs.
+   * Effective sync mode for a mapping. Sync mode is GLOBAL in the folder-list
+   * model ("same for all folders"), so the per-mapping `ctx.mode` is ignored
+   * when multi is active. Mode 2 (mirror, no delete) is live; Mode 3 (delete)
+   * is deferred to Stage B, so a Mode-3 pref is CLAMPED to Mode 2 here — a
+   * multi-folder setup can mirror structure but can never trash a file or item
+   * yet. In single-root mode this returns the configured mode unchanged, so
+   * Mode 2/3 behavior is fully preserved for existing single-root installs.
    * @param {import('./mappings.mjs').MappingContext} [ctx]
    * @returns {'mode1'|'mode2'|'mode3'}
    * @private
    */
   _effectiveMode(ctx) {
-    if (isMultiMappingActive()) return 'mode1';
+    if (isMultiMappingActive()) {
+      // Folder-list model: mode is GLOBAL (ctx.mode ignored) and clamped so
+      // Mode 3 deletes stay off until Stage B — single source of truth in
+      // mappings.effectiveGlobalMode.
+      return effectiveGlobalMode();
+    }
     return (ctx && ctx.mode) || getPref('mode') || 'mode1';
   }
 

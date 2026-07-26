@@ -104,6 +104,27 @@ export function isMultiMappingActive() {
 }
 
 /**
+ * The effective GLOBAL sync mode, with the folder-list clamp applied.
+ *
+ * Sync mode is a single global pref ("same for all folders"). Mode 2 (mirror,
+ * no delete) is live; Mode 3 (delete) is deferred to Stage B, so while multi is
+ * active a Mode-3 pref is CLAMPED to Mode 2 — the SINGLE SOURCE OF TRUTH that
+ * keeps every delete path (mirrorExecutor delete arms, watchFolder trash paths,
+ * the coordinator lifecycle) from ever firing a deletion in the folder-list
+ * model. Single-root (multi off) returns the configured mode verbatim, so
+ * legacy Mode 3 is preserved.
+ *
+ * @returns {'mode1'|'mode2'|'mode3'}
+ */
+export function effectiveGlobalMode() {
+  const global = getPref('mode') || 'mode1';
+  if (isMultiMappingActive()) {
+    return global === 'mode1' ? 'mode1' : 'mode2';
+  }
+  return global;
+}
+
+/**
  * The active set of mappings. The ordering is the persisted order.
  *
  * Returns a single synthesized-legacy context when the feature is off OR when

@@ -37,7 +37,7 @@ import { createFileRecord, createCollectionRecord, STATE } from './trackingStore
 import { report as reportWarning, WARNING_CATEGORY } from './warningSink.mjs';
 import { collectionKeyToRelativePath, resolveSyncRoot, getScopeMode } from './canonicalPath.mjs';
 import { isBulkDelete, confirmBulkDelete, confirmFirstLibraryDelete } from './bulkGuard.mjs';
-import { getMappingById } from './mappings.mjs';
+import { getMappingById, effectiveGlobalMode } from './mappings.mjs';
 
 /** @type {import('./trackingStore.mjs').TrackingStore | null} */
 let _store = null;
@@ -579,7 +579,7 @@ async function _zoteroCollectionDeleted(payload) {
   if (!collectionKey) return { ok: false, reason: 'invalid-payload' };
   return _withLock(`collection:${collectionKey}`, async () => {
     const ctx = _ctxFor(payload);
-    const mode = getPref('mode') || 'mode1';
+    const mode = effectiveGlobalMode();
 
     // Mode 1 doesn't run the coordinator, so this path isn't reached
     // there. Mode 2 keeps warn-only semantics — local folder untouched,
@@ -833,7 +833,7 @@ async function _localFolderDeleted(payload) {
   if (!collectionKey) return { ok: false, reason: 'invalid-payload' };
   return _withLock(`collection:${collectionKey}`, async () => {
     const ctx = _ctxFor(payload);
-    const mode = getPref('mode') || 'mode1';
+    const mode = effectiveGlobalMode();
 
     if (mode !== 'mode3') {
       if (_store) {
