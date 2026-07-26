@@ -251,12 +251,21 @@ function _migrateToWatchMappings() {
   const PREFIX = "extensions.zotero.watchFolder.";
   try {
     const user = Services.prefs.getBranch(PREFIX);
-    // Already migrated (or the setup wizard already wrote mappings) → the unified
-    // folder-list model is in effect. Re-assert the gate ON (self-heal): an older
-    // build could flip watchMappingsMulti OFF when the last folder was removed,
-    // which then resurrected the legacy single-root scalars (phantom watch of a
-    // since-deleted target). Keeping it ON means an empty list = watch nothing.
-    if (user.prefHasUserValue("watchMappings")) {
+    // Already in the unified folder-list model → never resurrect the legacy
+    // single-root scalars. TWO independent signals, because they fail in
+    // different ways:
+    //   1. watchMappings has a user value (a configured, non-empty list).
+    //   2. watchMappingsMulti (the gate) is ON.
+    // Signal 2 is the durable one: when the user removes EVERY folder, the list
+    // is written as "[]" — which EQUALS the "[]" default, so Mozilla drops the
+    // user value from prefs.js on shutdown and signal 1 is false on the next
+    // launch. That used to re-fold the stale scalars into a phantom mapping
+    // (e.g. "no collection set / target missing"). The gate is a boolean whose
+    // user value `true` != the `false` default, so it persists across restart
+    // and correctly means "folder-list model active; empty list = watch nothing".
+    let gateOn = false;
+    try { gateOn = user.getBoolPref("watchMappingsMulti", false); } catch (_e) { gateOn = false; }
+    if (gateOn || user.prefHasUserValue("watchMappings")) {
       try { user.setBoolPref("watchMappingsMulti", true); } catch (_e) { /* */ }
       return;
     }
