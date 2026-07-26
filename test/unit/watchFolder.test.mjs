@@ -80,6 +80,7 @@ vi.mock('../../content/fileMissing.mjs', () => {
 vi.mock('../../content/fileScanner.mjs', () => ({
   scanFolder: vi.fn(),
   scanFolderRecursive: vi.fn(),
+  scanTree: vi.fn(async () => ({ files: [], dirs: [] })),
   SKIP_DIRNAMES: Object.freeze(new Set(['imported', '.zotero-watch-trash'])),
 }));
 
@@ -3183,7 +3184,9 @@ describe('UT-608: _scan skips the folder-deletion notify when watch root is unav
     fileMissing = await import('../../content/fileMissing.mjs');
     fileMissing.isWatchRootAvailable.mockResolvedValue(true);
     fileScanner = await import('../../content/fileScanner.mjs');
-    fileScanner.scanFolderRecursive.mockResolvedValue([]); // empty scan → no per-file work
+    // scanTree now supplies BOTH the file list and the subdir set for the cycle;
+    // the coordinator's onDiskAbsDirs is built from `dirs`.
+    fileScanner.scanTree.mockResolvedValue({ files: [], dirs: ['/watch/Methods'] });
 
     watchFolderMod = await import('../../content/watchFolder.mjs');
     service = new watchFolderMod.WatchFolderService();
@@ -3221,12 +3224,14 @@ describe('UT-608: _scan skips the folder-deletion notify when watch root is unav
 
     await service._scan();
 
-    expect(service._listSubdirectories).toHaveBeenCalledWith('/watch');
+    // onDiskAbsDirs is derived from scanTree's `dirs` (no separate _listSubdirectories walk).
+    expect(service._listSubdirectories).not.toHaveBeenCalled();
     expect(service._syncCoordinator.notifyScanCycle).toHaveBeenCalledTimes(1);
     const arg = service._syncCoordinator.notifyScanCycle.mock.calls[0][0];
     expect(arg.watchRoot).toBe('/watch');
     expect(arg.onDiskAbsDirs instanceof Set).toBe(true);
     expect(arg.onDiskAbsDirs.has('/watch')).toBe(true);
+    expect(arg.onDiskAbsDirs.has('/watch/Methods')).toBe(true);
   });
 });
 

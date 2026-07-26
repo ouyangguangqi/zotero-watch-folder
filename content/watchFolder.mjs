@@ -6,7 +6,7 @@
 
 import { getPref, setPref, delay, getFileHash, relativePath } from './utils.mjs';
 import { hashFile as _hashFileCached } from './_hashCache.mjs';
-import { scanFolder, scanFolderRecursive, SKIP_DIRNAMES } from './fileScanner.mjs';
+import { scanFolder, scanFolderRecursive, scanTree, SKIP_DIRNAMES } from './fileScanner.mjs';
 import { importFile, handlePostImportAction } from './fileImporter.mjs';
 import { TrackingStore, initTrackingStore, createFileRecord, createCollectionRecord, createTombstoneRecord, STATE } from './trackingStore.mjs';
 import { renameAttachment } from './fileRenamer.mjs';
@@ -37,6 +37,15 @@ import {
   isMultiMappingActive,
   LEGACY_MAPPING_ID,
 } from './mappings.mjs';
+
+/**
+ * How often (in scan cycles) `_scanMapping` discards its per-mapping directory
+ * cache and does a full uncached walk. The mtime short-circuit in `scanTree`
+ * elides per-file work for unchanged directories; this periodic full sweep is
+ * the backstop for filesystems that report unreliable directory mtimes (some
+ * cloud clients), bounding the worst-case latency for a missed change.
+ */
+const FULL_SWEEP_EVERY_SCANS = 12;
 
 /**
  * Main service class for watch folder functionality
@@ -82,6 +91,17 @@ export class WatchFolderService {
 
     /** @type {Object|null} Reference to SyncCoordinator for v2.1 scan-cycle bridge */
     this._syncCoordinator = null;
+
+    /**
+     * Per-mapping directory-scan cache for the incremental `scanTree` walk.
+     * Keyed by mapping id → a Map keyed by absolute dir path. Cleared on stop
+     * and periodically swept (see FULL_SWEEP_EVERY_SCANS).
+     * @type {Map<string, Map<string, {mtime: number, files: Array, subdirs: string[]}>>}
+     */
+    this._dirScanCache = new Map();
+
+    /** @type {number} Monotonic scan-cycle counter driving the periodic full sweep. */
+    this._scanCounter = 0;
   }
 
   /**
@@ -283,6 +303,9 @@ export class WatchFolderService {
       this._pollTimer = null;
     }
 
+    // Drop the incremental scan caches so a re-enable does a clean full walk.
+    this._dirScanCache.clear();
+
     Zotero.debug('[WatchFolder] Stopped watching');
   }
 
@@ -371,18 +394,30 @@ export class WatchFolderService {
     this._scanInProgress = true;
 
     try {
+      // Advance the scan-cycle counter (drives the periodic full sweep in
+      // _scanMapping) once per cycle, regardless of how many mappings run.
+      this._scanCounter++;
+
       // Multi-mapping: scan each active (folder → target) mapping SERIALLY so
       // the single tracking store never interleaves writes across mappings. In
       // single-root mode getActiveMappings() returns one synthesized legacy
       // mapping, so this is byte-identical to the pre-feature behavior.
       let totalNew = 0;
+      const activeIds = new Set();
       for (const ctx of getActiveMappings()) {
         if (!ctx || !ctx.sourcePath) continue;
+        activeIds.add(ctx.id);
         try {
           totalNew += await this._scanMapping(ctx);
         } catch (e) {
           Zotero.logError(`[WatchFolder] scan cycle for mapping ${ctx.id} failed: ${e && e.message ? e.message : e}`);
         }
+      }
+
+      // Drop scan caches for mappings that are no longer active (removed folder)
+      // so stale directory snapshots can't linger.
+      for (const id of [...this._dirScanCache.keys()]) {
+        if (!activeIds.has(id)) this._dirScanCache.delete(id);
       }
 
       // Adaptive polling is per-service — driven by the AGGREGATE new-file
@@ -436,19 +471,32 @@ export class WatchFolderService {
       return 0;
     }
 
-    // Scan for files recursively
-    const files = await scanFolderRecursive(watchPath);
+    // Incremental scan: reuse this mapping's directory cache so unchanged
+    // folders skip the per-file stat walk. Periodically discard it for a full
+    // sweep (backstop for filesystems with unreliable directory mtimes).
+    let cache = this._dirScanCache.get(ctx.id);
+    if (!cache) {
+      cache = new Map();
+      this._dirScanCache.set(ctx.id, cache);
+    }
+    if (this._scanCounter % FULL_SWEEP_EVERY_SCANS === 0) {
+      cache.clear();
+    }
+
+    // Scan for files recursively (and collect the subdir set in the same walk,
+    // so the folder-rename / empty-folder / deletion passes don't each re-walk).
+    const { files, dirs } = await scanTree(watchPath, cache);
 
     // ── Detect folder renames BEFORE per-file logic ──────────────────
     try {
-      await this._detectFolderRenames(files, watchPath, ctx);
+      await this._detectFolderRenames(files, watchPath, ctx, dirs);
     } catch (e) {
       Zotero.debug(`[WatchFolder] Folder-rename detection failed: ${e.message}`);
     }
 
     // ── B.4 / EF.1 — empty-folder pickup ─────────────────────────────
     try {
-      await this._ensureCollectionsForExistingFolders(watchPath, ctx);
+      await this._ensureCollectionsForExistingFolders(watchPath, ctx, dirs);
     } catch (e) {
       Zotero.debug(`[WatchFolder] Empty-folder pickup failed: ${e.message}`);
     }
@@ -464,7 +512,9 @@ export class WatchFolderService {
         if (!rootAvailable) {
           Zotero.debug(`[WatchFolder] Watch root unavailable (mapping ${ctx.id}) — skipping folder-deletion scan`);
         } else {
-          const onDiskAbsDirs = new Set([watchPath, ...(await this._listSubdirectories(watchPath))]);
+          // Reuse the subdir set from this cycle's scanTree walk (dirs), instead
+          // of a second full tree walk via _listSubdirectories.
+          const onDiskAbsDirs = new Set([watchPath, ...dirs]);
           await this._syncCoordinator.notifyScanCycle({
             scannedFiles: files,
             onDiskAbsDirs,
@@ -1080,11 +1130,14 @@ export class WatchFolderService {
    *
    * @private
    * @param {string} watchPath
+   * @param {import('./mappings.mjs').MappingContext} [ctx]
+   * @param {string[]} [precomputedDirs] - Subdir set from the caller's scanTree
+   *   walk; when provided, avoids a redundant _listSubdirectories tree walk.
    */
-  async _ensureCollectionsForExistingFolders(watchPath, ctx) {
+  async _ensureCollectionsForExistingFolders(watchPath, ctx, precomputedDirs) {
     if (!this._trackingStore || !watchPath) return;
     if (!ctx) ctx = synthesizeLegacyMapping();
-    const dirs = await this._listSubdirectories(watchPath);
+    const dirs = precomputedDirs ?? await this._listSubdirectories(watchPath);
     if (dirs.length === 0) return;
 
     // Build the tracked-set in ABSOLUTE form for comparison with the
@@ -1145,8 +1198,11 @@ export class WatchFolderService {
    * @private
    * @param {Array<{path: string}>} scannedFiles
    * @param {string} watchPath
+   * @param {import('./mappings.mjs').MappingContext} [ctx]
+   * @param {string[]} [precomputedDirs] - Subdir set from the caller's scanTree
+   *   walk; when provided, avoids a redundant _listSubdirectories tree walk.
    */
-  async _detectFolderRenames(scannedFiles, watchPath, ctx) {
+  async _detectFolderRenames(scannedFiles, watchPath, ctx, precomputedDirs) {
     if (!this._trackingStore || !watchPath) return;
     if (!ctx) ctx = synthesizeLegacyMapping();
     // Scope to THIS mapping's collection records — another mapping's records
@@ -1168,7 +1224,7 @@ export class WatchFolderService {
     // Include ALL existing subdirs (even empty ones) — otherwise a tracked
     // collection record for an empty folder would be flagged as missing
     // every scan and trigger spurious "no tracked file hashes — skip" log.
-    const onDiskDirs = new Set([watchPath, ...(await this._listSubdirectories(watchPath))]);
+    const onDiskDirs = new Set([watchPath, ...(precomputedDirs ?? await this._listSubdirectories(watchPath))]);
     for (const fileInfo of scannedFiles) {
       // WP-A2 (perf): prefer the scanner-provided relativePath when present
       // (avoids recomputing from absPath + watchPath each iteration). Falls
