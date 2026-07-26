@@ -29,6 +29,21 @@
     .wf-attention:hover { background: rgba(154,103,0,0.22); }
     .wf-attention-text { font-size: 0.9em; font-weight: 600; color: #9a6700; }
 
+    /* — Warnings list (Maintenance) — */
+    .wf-warnlist { margin-top: 6px; border: 1px solid rgba(127,127,127,0.28);
+                   border-radius: 6px; max-height: 260px; overflow-y: auto; }
+    .wf-warn-item { padding: 6px 10px; border-bottom: 1px solid rgba(127,127,127,0.16); }
+    .wf-warn-item:last-child { border-bottom: none; }
+    .wf-warn-cat { display: inline-block; font-size: 0.72em; font-weight: 700;
+                   text-transform: uppercase; letter-spacing: 0.04em; color: #9a6700;
+                   background: rgba(154,103,0,0.14); border-radius: 4px; padding: 1px 6px;
+                   margin-right: 8px; vertical-align: middle; }
+    .wf-warn-msg { font-size: 0.9em; }
+    .wf-warn-loc { font-size: 0.8em; opacity: 0.7; margin-top: 2px;
+                   word-break: break-all; font-family: ui-monospace, monospace; }
+    .wf-warn-ts { font-size: 0.75em; opacity: 0.55; margin-top: 1px; }
+    .wf-warn-empty { padding: 8px 10px; font-size: 0.9em; opacity: 0.7; }
+
     /* — Tab bar — */
     .wf-tabs { display: flex; gap: 2px; margin: 12px 0 0;
                border-bottom: 1px solid rgba(127,127,127,0.28); }
@@ -394,6 +409,10 @@
         <button id="watch-folder-warnings-clear-btn" data-l10n-id="watch-folder-pref-warnings-clear"
                 oncommand="WatchFolderPrefs.clearWarnings()"/>
       </hbox>
+
+      <!-- Inline list of recent warnings (newest first). Auto-shown when there
+           are warnings; the "View" button toggles it collapsed/expanded. -->
+      <html:div id="watch-folder-warnings-list" class="wf-warnlist" hidden="true"/>
 
       <hbox id="watch-folder-suppressed-row" align="center" hidden="true" class="wf-row">
         <label data-l10n-id="watch-folder-pref-suppressed" control="watch-folder-suppressed-count"/>

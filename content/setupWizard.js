@@ -65,7 +65,7 @@ const WatchFolderSetup = (function () {
   const state = {
     step: 1,
     watchFolder: "",
-    scopeMode: "library",
+    scopeMode: "collection",
     syncRootKey: "",
     syncRootLibraryID: 1,
     syncRootLabel: "",

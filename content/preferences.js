@@ -120,38 +120,90 @@
         const total = sink ? sink.getTotalCount() : 0;
         countEl.value = String(total);
         row.hidden = total === 0;
+        // Inline list: auto-show + populate when there are warnings; clear+hide at 0.
+        const listEl = document.getElementById('watch-folder-warnings-list');
+        if (listEl) {
+            if (total === 0) {
+                try { while (listEl.firstChild) listEl.removeChild(listEl.firstChild); }
+                catch (_e) { listEl.textContent = ''; }
+                listEl.hidden = true;
+            } else {
+                renderWarningsList();
+                listEl.hidden = false;
+            }
+        }
         refreshAttentionStrip();
     }
 
     /**
-     * Open an alert with the recent warning entries (newest first).
-     * Caps display at the most recent 30 to keep the alert legible.
+     * Render the recent warning entries (newest first) as an inline list in the
+     * Maintenance tab. Mirrors the compact row style used by the folder list.
+     */
+    function renderWarningsList() {
+        const list = document.getElementById('watch-folder-warnings-list');
+        if (!list) return;
+        try { while (list.firstChild) list.removeChild(list.firstChild); }
+        catch (_e) { list.textContent = ''; }
+
+        const sink = Zotero.WatchFolder && Zotero.WatchFolder.warningSink;
+        const recent = sink ? sink.getRecent(50) : [];
+        if (!recent.length) {
+            const empty = document.createElement('div');
+            empty.className = 'wf-warn-empty';
+            empty.textContent = 'No warnings recorded.';
+            list.appendChild(empty);
+            return;
+        }
+
+        for (const w of recent.slice().reverse()) { // newest first
+            const item = document.createElement('div');
+            item.className = 'wf-warn-item';
+
+            const line = document.createElement('div');
+            const cat = document.createElement('span');
+            cat.className = 'wf-warn-cat';
+            cat.textContent = w.category || 'warning';
+            line.appendChild(cat);
+            const msg = document.createElement('span');
+            msg.className = 'wf-warn-msg';
+            msg.textContent = w.message || w.reason || '(no detail)';
+            line.appendChild(msg);
+            item.appendChild(line);
+
+            const where = w.path
+                || (w.collectionKey ? ('collection ' + w.collectionKey) : '')
+                || (w.attachmentKey ? ('item ' + w.attachmentKey) : '');
+            if (where) {
+                const loc = document.createElement('div');
+                loc.className = 'wf-warn-loc';
+                loc.textContent = where;
+                item.appendChild(loc);
+            }
+
+            const ts = document.createElement('div');
+            ts.className = 'wf-warn-ts';
+            try { ts.textContent = new Date(w.timestamp).toLocaleString(); }
+            catch (_e) { ts.textContent = ''; }
+            item.appendChild(ts);
+
+            list.appendChild(item);
+        }
+    }
+
+    /**
+     * Toggle the inline warnings list collapsed/expanded (re-rendering on
+     * expand so it's current). The list auto-shows via refreshWarningsDisplay
+     * when warnings exist; this just lets the user collapse a long list.
      */
     function viewWarnings() {
-        const sink = Zotero.WatchFolder && Zotero.WatchFolder.warningSink;
-        if (!sink) {
-            Services.prompt.alert(window, 'Watch Folder', 'Warning sink not available — plugin not fully loaded?');
-            return;
+        const list = document.getElementById('watch-folder-warnings-list');
+        if (!list) return;
+        if (list.hidden) {
+            renderWarningsList();
+            list.hidden = false;
+        } else {
+            list.hidden = true;
         }
-        const recent = sink.getRecent(30);
-        if (recent.length === 0) {
-            Services.prompt.alert(window, 'Watch Folder', 'No sync warnings recorded.');
-            return;
-        }
-        const lines = recent.slice().reverse().map((w) => {
-            const ts = new Date(w.timestamp).toLocaleString();
-            const where = w.path ? ` (${w.path})` : (w.collectionKey ? ` (col ${w.collectionKey})` : '');
-            return `[${w.category}] ${ts}${where}\n  ${w.message || w.reason || ''}`;
-        });
-        const counts = sink.getCountsByCategory();
-        const summary = [...counts.entries()]
-            .map(([cat, n]) => `${cat}: ${n}`)
-            .join(' · ');
-        Services.prompt.alert(
-            window,
-            'Watch Folder — Sync warnings',
-            `Total ${sink.getTotalCount()}  (${summary})\n\n${lines.join('\n\n')}`,
-        );
     }
 
     function clearWarnings() {
@@ -1033,6 +1085,10 @@
         }
         const panels = document.getElementsByClassName('wf-tabpanel');
         for (const p of panels) p.hidden = p.getAttribute('data-tab') !== name;
+        // Populate the maintenance warnings list when the tab is opened.
+        if (name === 'maintenance') {
+            try { refreshWarningsDisplay(); } catch (_e) { /* best effort */ }
+        }
     }
 
     /**

@@ -238,15 +238,15 @@
       <legend>Target</legend>
 
       <label class="mode-option">
-        <input type="radio" name="scope" value="library" checked="checked"/>
-        <span class="mode-title">Whole library (recommended)</span>
-        <span class="mode-desc">The folder mirrors your entire library: a PDF at the <b>top level</b> becomes an <b>Unfiled</b> item, each top-level folder maps to a top-level collection (nested folders → nested collections, created as needed), and Zotero's Trash and special views (Duplicates, Unfiled, saved searches) are never mirrored.</span>
+        <input type="radio" name="scope" value="collection" checked="checked"/>
+        <span class="mode-title">A specific collection</span>
+        <span class="mode-desc">Everything imported from this folder lands under one collection you pick. Subfolders on disk become subcollections under it.</span>
       </label>
 
       <label class="mode-option">
-        <input type="radio" name="scope" value="collection"/>
-        <span class="mode-title">A specific collection</span>
-        <span class="mode-desc">Everything imported from this folder lands under one collection you pick. Subfolders on disk become subcollections under it.</span>
+        <input type="radio" name="scope" value="library"/>
+        <span class="mode-title">Whole library</span>
+        <span class="mode-desc">The folder mirrors your entire library: a PDF at the <b>top level</b> becomes an <b>Unfiled</b> item, each top-level folder maps to a top-level collection (nested folders → nested collections, created as needed), and Zotero's Trash and special views (Duplicates, Unfiled, saved searches) are never mirrored.</span>
       </label>
     </fieldset>
 
