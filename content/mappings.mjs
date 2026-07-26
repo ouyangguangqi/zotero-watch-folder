@@ -188,8 +188,14 @@ export function watchRootsOverlap(a, b) {
  * user configure (isWatchRootUnsafe fails open by design), but any overlap with
  * an existing mapping is a hard reject so every path has exactly one owner.
  *
- * @param {{id?: string, sourcePath: string}} candidate
- * @param {Array<{id?: string, sourcePath: string}>} existingMappings
+ * Target (Zotero-side) collisions matter for Mode 2/3 mirroring: two folders
+ * that sync the SAME collection, or two whole-library folders on one library,
+ * have no deterministic owner. Nested/overlapping targets are ALLOWED — the
+ * runtime router picks the nearest-ancestor owner (see mappingRouter.mjs) — so
+ * only those two genuine ties are rejected here.
+ *
+ * @param {{id?: string, sourcePath: string, scopeMode?: string, syncRootCollectionKey?: string, syncRootLibraryID?: number}} candidate
+ * @param {Array<{id?: string, sourcePath: string, scopeMode?: string, syncRootCollectionKey?: string, syncRootLibraryID?: number}>} existingMappings
  * @param {string} dataDir - Zotero.DataDirectory.dir
  * @returns {string|null}
  */
@@ -198,12 +204,36 @@ export function validateMapping(candidate, existingMappings, dataDir) {
   if (!path || typeof path !== 'string') return 'A watch folder is required.';
   const unsafe = isWatchRootUnsafe(path, dataDir);
   if (unsafe) return unsafe;
+
+  let userLib;
+  try { userLib = (Zotero.Libraries && Zotero.Libraries.userLibraryID) || undefined; }
+  catch (_e) { userLib = undefined; }
+  const candLib = candidate.syncRootLibraryID || userLib;
+  const candScope = candidate.scopeMode === 'library' ? 'library' : 'collection';
+  const candKey = candidate.syncRootCollectionKey || '';
+
   for (const m of (existingMappings || [])) {
     if (!m || typeof m.sourcePath !== 'string') continue;
     if (candidate.id && m.id === candidate.id) continue; // editing the same row
+
+    // Disk-path overlap: watch roots may never be nested/duplicated.
     if (watchRootsOverlap(path, m.sourcePath)) {
       return `This folder overlaps another watch folder ("${m.sourcePath}"). `
         + `Watch folders may not be nested inside one another or duplicated. Choose a separate folder.`;
+    }
+
+    // Target-collision (same library only). Nesting is fine; exact ties aren't.
+    const mLib = m.syncRootLibraryID || userLib;
+    if (mLib !== candLib) continue;
+    const mScope = m.scopeMode === 'library' ? 'library' : 'collection';
+    if (candScope === 'library' && mScope === 'library') {
+      return `Another watch folder already syncs the whole library. `
+        + `A library can have only one whole-library watch folder — pick a specific collection instead.`;
+    }
+    if (candScope === 'collection' && mScope === 'collection'
+        && candKey && candKey === (m.syncRootCollectionKey || '')) {
+      return `Another watch folder ("${m.sourcePath}") already syncs this collection. `
+        + `Two folders can't target the exact same collection — choose a different collection.`;
     }
   }
   return null;

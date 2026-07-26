@@ -194,6 +194,35 @@ describe('UT-M6: validateMapping', () => {
     const existing = [{ id: 'a', sourcePath: '/watch/A' }];
     expect(validateMapping({ id: 'a', sourcePath: '/watch/A' }, existing, dataDir)).toBe(null);
   });
+
+  // Target (Zotero-side) collisions — Mode 2/3 routing.
+  it('rejects a second whole-library mapping on the same library', () => {
+    const existing = [{ id: 'a', sourcePath: '/watch/A', scopeMode: 'library', syncRootLibraryID: 1 }];
+    const reason = validateMapping(
+      { id: 'b', sourcePath: '/watch/B', scopeMode: 'library', syncRootLibraryID: 1 }, existing, dataDir);
+    expect(reason).toMatch(/whole library/i);
+  });
+  it('rejects two mappings targeting the EXACT same collection', () => {
+    const existing = [{ id: 'a', sourcePath: '/watch/A', scopeMode: 'collection', syncRootCollectionKey: 'COLL1234', syncRootLibraryID: 1 }];
+    const reason = validateMapping(
+      { id: 'b', sourcePath: '/watch/B', scopeMode: 'collection', syncRootCollectionKey: 'COLL1234', syncRootLibraryID: 1 }, existing, dataDir);
+    expect(reason).toMatch(/exact same collection|already syncs this collection/i);
+  });
+  it('ALLOWS nested collection targets (nearest-ancestor auto-pick)', () => {
+    const existing = [{ id: 'a', sourcePath: '/watch/A', scopeMode: 'collection', syncRootCollectionKey: 'PARENT00', syncRootLibraryID: 1 }];
+    expect(validateMapping(
+      { id: 'b', sourcePath: '/watch/B', scopeMode: 'collection', syncRootCollectionKey: 'CHILD000', syncRootLibraryID: 1 }, existing, dataDir)).toBe(null);
+  });
+  it('ALLOWS a collection-scope mapping alongside a whole-library mapping', () => {
+    const existing = [{ id: 'a', sourcePath: '/watch/A', scopeMode: 'library', syncRootLibraryID: 1 }];
+    expect(validateMapping(
+      { id: 'b', sourcePath: '/watch/B', scopeMode: 'collection', syncRootCollectionKey: 'COLL1234', syncRootLibraryID: 1 }, existing, dataDir)).toBe(null);
+  });
+  it('ALLOWS the same collection key in DIFFERENT libraries', () => {
+    const existing = [{ id: 'a', sourcePath: '/watch/A', scopeMode: 'collection', syncRootCollectionKey: 'COLL1234', syncRootLibraryID: 1 }];
+    expect(validateMapping(
+      { id: 'b', sourcePath: '/watch/B', scopeMode: 'collection', syncRootCollectionKey: 'COLL1234', syncRootLibraryID: 5 }, existing, dataDir)).toBe(null);
+  });
 });
 
 // ─── UT-M7 ───────────────────────────────────────────────────────────────

@@ -27,7 +27,7 @@
  */
 
 import { getPref } from './utils.mjs';
-import { isMultiMappingActive } from './mappings.mjs';
+import { isMultiMappingActive, getActiveMappings } from './mappings.mjs';
 import * as collectionWatcher from './collectionWatcher.mjs';
 import * as itemAddHandler from './itemAddHandler.mjs';
 import * as mirrorExecutor from './mirrorExecutor.mjs';
@@ -134,12 +134,20 @@ export class SyncCoordinator {
     }
     if (this._running) return;
     // Phase C — first-run baseline. Idempotent (skips when the sync-root
-    // key matches the persisted `baselineCompletedForRoot` pref).
-    // MUST run before collectionWatcher registers; otherwise the
-    // mkdirs/copies issued here would race with notifier events the
-    // baseline itself indirectly triggers.
+    // key matches the persisted completion pref). MUST run before
+    // collectionWatcher registers; otherwise the mkdirs/copies issued here
+    // would race with notifier events the baseline itself indirectly triggers.
+    // Multi-folder: run once PER watch folder (each has its own sync root +
+    // per-mapping completion via baselineCompletedByMapping).
     try {
-      await baseline.runBaseline({ trackingStore: this._trackingStore });
+      if (isMultiMappingActive()) {
+        for (const ctx of getActiveMappings()) {
+          if (!ctx || !ctx.sourcePath) continue;
+          await baseline.runBaseline({ trackingStore: this._trackingStore, mapping: ctx });
+        }
+      } else {
+        await baseline.runBaseline({ trackingStore: this._trackingStore });
+      }
     } catch (e) {
       Zotero.logError(`[WatchFolder] SyncCoordinator: baseline failed - ${e?.message ?? e}`);
     }
