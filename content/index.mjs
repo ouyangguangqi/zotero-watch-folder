@@ -329,12 +329,16 @@ async function _commitWizardResult({ window, watchFolder, syncRootKey, syncRootL
     setPref('enabled', true);
 
     try {
-        // Multi is import-only → keep the mode-2/3 coordinator idle; (re)start the scan loop.
+        // Re-evaluate the sync pipeline for the updated folder set, mirroring
+        // the onStartup order (coordinator first so its per-mapping baseline
+        // runs before the first scan). coordinator.start() self-gates on the
+        // effective mode — idle in Mode 1, active in Mode 2/3 — so adding a
+        // folder while in Mode 2 correctly (re)activates mirroring instead of
+        // leaving the coordinator stopped.
         if (syncCoordinator) await syncCoordinator.stop();
-        if (watchFolderService) {
-            watchFolderService.stopWatching();
-            await watchFolderService.startWatching();
-        }
+        if (watchFolderService) watchFolderService.stopWatching();
+        if (syncCoordinator) await syncCoordinator.start();
+        if (watchFolderService) await watchFolderService.startWatching();
     } catch (e) {
         Zotero.logError(`[WatchFolder] add folder: failed to (re)start services - ${e?.message ?? e}`);
     }
@@ -608,10 +612,13 @@ async function _removeMappingById(id) {
   writeMappings(remaining);
   if (remaining.length === 0) setPref('setupCompleted', false);
   try {
-    if (watchFolderService) {
-      watchFolderService.stopWatching();
-      await watchFolderService.startWatching();
-    }
+    // Re-evaluate both halves for the reduced folder set (coordinator first,
+    // mirroring onStartup). coordinator.start() self-gates on the mode, so this
+    // keeps Mode 2/3 mirroring active for the remaining folders.
+    if (syncCoordinator) await syncCoordinator.stop();
+    if (watchFolderService) watchFolderService.stopWatching();
+    if (syncCoordinator) await syncCoordinator.start();
+    if (watchFolderService) await watchFolderService.startWatching();
   } catch (e) {
     Zotero.logError(`[WatchFolder] removeMapping: restart failed - ${e?.message ?? e}`);
   }
