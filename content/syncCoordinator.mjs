@@ -183,6 +183,8 @@ export class SyncCoordinator {
    * @param {Array<{path: string}>} ctx.scannedFiles
    * @param {Set<string>} ctx.onDiskAbsDirs - Absolute dir paths under watchRoot.
    * @param {string} ctx.watchRoot
+   * @param {string} [ctx.mappingId] - Owning mapping (multi-folder model).
+   * @param {import('./mappings.mjs').MappingContext} [ctx.mapping] - Owning mapping ctx.
    */
   async notifyScanCycle(ctx) {
     if (!this._running) return;
@@ -191,6 +193,8 @@ export class SyncCoordinator {
         trackingStore: this._trackingStore,
         onDiskAbsDirs: ctx?.onDiskAbsDirs,
         watchRoot: ctx?.watchRoot,
+        mappingId: ctx?.mappingId,
+        mapping: ctx?.mapping,
       });
     } catch (e) {
       Zotero.logError(`[WatchFolder] SyncCoordinator.notifyScanCycle: ${e?.message ?? e}`);

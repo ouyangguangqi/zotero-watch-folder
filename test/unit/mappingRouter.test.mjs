@@ -23,7 +23,7 @@ vi.mock('../../content/canonicalPath.mjs', () => ({
     typeof c?.treeViewID === 'string' && c.treeViewID.length > 0 && 'DUTPSFL'.includes(c.treeViewID[0]),
 }));
 
-import { mappingForCollection } from '../../content/mappingRouter.mjs';
+import { mappingForCollection, mappingForItem } from '../../content/mappingRouter.mjs';
 import { getActiveMappings } from '../../content/mappings.mjs';
 
 // ── A small collection graph, wired to Zotero.Collections.get(id) ──────────
@@ -151,5 +151,45 @@ describe('UT-MR8: broken parent chain terminates safely', () => {
     globalThis.Zotero.Collections.get = vi.fn((id) => (id === 40 ? cyc : null));
     getActiveMappings.mockReturnValue([collMapping('A', 'PAPERS00')]);
     expect(mappingForCollection(cyc)).toBe(null); // not owned, and returns (no hang)
+  });
+});
+
+// ── UT-MR9: mappingForItem ────────────────────────────────────────────────
+describe('UT-MR9: mappingForItem', () => {
+  /** Build a Zotero-item-like object with collection memberships (by id). */
+  function item(collectionIDs, libraryID = 1) {
+    return { libraryID, getCollections: () => collectionIDs };
+  }
+
+  it('attributes an item to the mapping owning one of its collections', () => {
+    const A = collMapping('A', 'PAPERS00');
+    getActiveMappings.mockReturnValue([A]);
+    expect(mappingForItem(item([COLS.SUB.id]))).toBe(A); // SUB is under PAPERS
+  });
+
+  it('an Unfiled item (no collections) falls back to the library-scope mapping', () => {
+    const L = libMapping('L');
+    getActiveMappings.mockReturnValue([L]);
+    expect(mappingForItem(item([]))).toBe(L);
+  });
+
+  it('an Unfiled item with no library-scope mapping is unowned', () => {
+    getActiveMappings.mockReturnValue([collMapping('A', 'PAPERS00')]);
+    expect(mappingForItem(item([]))).toBe(null);
+  });
+
+  it('an item only in unwatched collections is unowned', () => {
+    getActiveMappings.mockReturnValue([collMapping('A', 'PAPERS00')]);
+    expect(mappingForItem(item([COLS.OTHER.id]))).toBe(null); // OTHER not under PAPERS, no lib mapping
+  });
+
+  it('a library-scope item in a different library is unowned', () => {
+    getActiveMappings.mockReturnValue([libMapping('L', 1)]);
+    expect(mappingForItem(item([], 2))).toBe(null);
+  });
+
+  it('returns null for a null item', () => {
+    getActiveMappings.mockReturnValue([libMapping('L')]);
+    expect(mappingForItem(null)).toBe(null);
   });
 });

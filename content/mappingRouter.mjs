@@ -98,3 +98,53 @@ export function mappingForCollection(collection) {
   // owns everything else in the library; otherwise nothing watches it.
   return libScope;
 }
+
+/**
+ * Resolve the ONE watch-folder mapping that owns a given Zotero item.
+ *
+ * An item is attributed via its collection memberships: the first membership
+ * with an owning mapping wins (nearest-ancestor per collection — see
+ * {@link mappingForCollection}), matching the plugin's existing "first folder
+ * wins" philosophy for items that happen to sit in more than one watched tree.
+ * An item with no owning collection membership (e.g. Unfiled) falls back to the
+ * library-scope mapping covering the item's library, if any. Returns `null`
+ * when no watch folder covers the item.
+ *
+ * @param {object} item - A Zotero.Item (its parent, for a child attachment,
+ *   should be passed by the caller when membership lives on the parent).
+ * @returns {import('./mappings.mjs').MappingContext|null}
+ */
+export function mappingForItem(item) {
+  if (!item) return null;
+  const mappings = getActiveMappings();
+  if (!mappings || mappings.length === 0) return null;
+
+  let collectionIDs = [];
+  try {
+    collectionIDs = (typeof item.getCollections === 'function' ? item.getCollections() : []) || [];
+  } catch (_e) {
+    collectionIDs = [];
+  }
+
+  for (const id of collectionIDs) {
+    let coll = null;
+    try {
+      coll = Zotero.Collections.get(id);
+    } catch (_e) {
+      coll = null;
+    }
+    if (!coll) continue;
+    const owner = mappingForCollection(coll);
+    if (owner) return owner;
+  }
+
+  // Unfiled / no owning collection → the library-scope mapping for this
+  // item's library is the fallback owner.
+  const libraryID = item.libraryID;
+  const userLib = _userLibraryID();
+  return (
+    mappings.find(
+      (m) => m && m.scopeMode === 'library' && (m.syncRootLibraryID || userLib) === libraryID,
+    ) || null
+  );
+}
