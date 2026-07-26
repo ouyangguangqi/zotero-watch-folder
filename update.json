@@ -3,9 +3,9 @@
     "zotero-watch-folder@ouyangguangqi.github.io": {
       "updates": [
         {
-          "version": "3.0.0",
-          "update_link": "https://github.com/ouyangguangqi/zotero-watch-folder/releases/download/v3.0.0/zotero-watch-folder-3.0.0.xpi",
-          "update_hash": "sha256:d7943a86d418edf26982ebca70bc92d781a090d53802a4c3e7dfe6a76d8471d5",
+          "version": "3.1.0",
+          "update_link": "https://github.com/ouyangguangqi/zotero-watch-folder/releases/download/v3.1.0/zotero-watch-folder-3.1.0.xpi",
+          "update_hash": "sha256:4304762dbf018a7b082c57285e6cb53a9f925b079ae4a9d8c70905d606f2005c",
           "applications": {
             "zotero": {
               "strict_min_version": "6.999",
