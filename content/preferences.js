@@ -1138,8 +1138,12 @@
                 detail.textContent = 'Restore the collection in Zotero’s Trash, or remove that folder and re-add it with a live target.';
             } else {
                 const n = mappingList.length;
+                // Sync mode is global; the folder-list model clamps Mode 3 → Mode 2
+                // (deletes deferred), so show the EFFECTIVE mode, not a hardcoded label.
+                const effMode = mode === 'mode1' ? 'mode1' : 'mode2';
+                const modeText = effMode === 'mode1' ? 'Import only' : 'Mirror without delete';
                 summary.textContent = `${n} folder${n === 1 ? '' : 's'} → per-folder targets`;
-                detail.textContent = 'Import only (multiple folders) · targets set per folder';
+                detail.textContent = `${modeText} · applies to all folders`;
             }
             refreshAttentionStrip();
             return;

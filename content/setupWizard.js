@@ -354,6 +354,22 @@ const WatchFolderSetup = (function () {
     return mode;
   }
 
+  /**
+   * The CURRENT effective global sync mode, so the confirm step reflects the
+   * user's actual selection instead of a hardcoded "Import only". Sync mode is
+   * global (set once in Watch Folder settings); the folder-list model clamps a
+   * Mode-3 pref to Mode 2 (deletes deferred), so mirror the same clamp here to
+   * avoid promising safe-delete that won't run yet.
+   */
+  function _currentMode() {
+    try {
+      const m = (Zotero && Zotero.Prefs && Zotero.Prefs.get("extensions.zotero.watchFolder.mode", true)) || "mode1";
+      const multi = !!(Zotero && Zotero.Prefs && Zotero.Prefs.get("extensions.zotero.watchFolder.watchMappingsMulti", true) === true);
+      if (multi && m === "mode3") return "mode2";
+      return (m === "mode1" || m === "mode2" || m === "mode3") ? m : "mode1";
+    } catch (_e) { return "mode1"; }
+  }
+
   function _modeSafetyText(mode) {
     if (mode === "mode1") {
       return "Safety: nothing in Zotero will be modified by disk changes. Files you delete on disk stay in your library; collections renamed in Zotero do not rename folders on disk.";
@@ -380,8 +396,18 @@ const WatchFolderSetup = (function () {
       ? (state.syncRootLabel || "(collection)")
       : "Whole library";
     // Sync mode + PDF storage are global (set once in Watch Folder settings), so
-    // the confirm step no longer restates them per folder; the static import-only
-    // safety note in the XHTML covers it.
+    // the confirm step doesn't restate storage per folder — but it DOES reflect
+    // the current effective sync mode so the note matches the user's selection
+    // (e.g. "Mirror without delete" once they've switched off Import only).
+    const mode = _currentMode();
+    const note = $("safety-note");
+    if (note) {
+      // CSS keys are m1 (green/safe) / m3 (red/danger); m2 falls through to the
+      // neutral base style. Matches the current effective mode.
+      const cls = mode === "mode1" ? "m1" : mode === "mode3" ? "m3" : "m2";
+      note.className = "safety-note " + cls;
+      note.textContent = `${_modeLabel(mode)}. ${_modeSafetyText(mode)} Sync mode and PDF storage are set once for all folders in Watch Folder settings.`;
+    }
   }
 
   // ─── Init ─────────────────────────────────────────────────────────────
