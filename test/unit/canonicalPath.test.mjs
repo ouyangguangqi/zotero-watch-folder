@@ -9,7 +9,8 @@
  *   UT-205 chooseCanonicalCollection (5 priority rules)
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as warningSink from '../../content/warningSink.mjs';
 import {
   resolveSyncRoot,
   collectionKeyToRelativePath,
@@ -29,13 +30,21 @@ import {
 
 /**
  * Build a fake Zotero collection registry that satisfies the API surface
- * canonicalPath.mjs depends on:
+ * canonicalPath.mjs depends on, with Zotero's REAL signatures
+ * (chrome/content/zotero/xpcom/data/collections.js):
  *   - Zotero.Collections.getByLibraryAndKeyAsync(libraryID, key)
  *   - Zotero.Collections.get(id)
- *   - Zotero.Collections.getByParent(parentID, libraryID)
+ *   - Zotero.Collections.getByParent(parentCollectionID, recursive, includeTrashed)
+ *       → the DIRECT children, name-sorted. A truthy `recursive` returns every
+ *       descendant instead: each child followed depth-first by its own
+ *       name-sorted subtree. `deleted` collections are left out unless
+ *       `includeTrashed`.
+ *   - Zotero.Collections.getByLibrary(libraryID) → here EVERY collection in the
+ *       library (real Zotero: top-level only unless `recursive`); the
+ *       library-scope SUT filters `!c.parentID` itself, so both shapes work.
  *
  * Each fake collection has: { id, key, name, libraryID, parentID }.
- * The registry exposes mock implementations + a `set` helper that wires them.
+ * Returns the `{ byID, byKey }` lookup maps.
  */
 function makeCollectionRegistry(collections) {
   const byID = new Map(collections.map(c => [c.id, c]));
@@ -47,9 +56,14 @@ function makeCollectionRegistry(collections) {
     return c;
   });
   Zotero.Collections.get = vi.fn((id) => byID.get(id) ?? null);
-  Zotero.Collections.getByParent = vi.fn((parentID, libraryID) =>
-    collections.filter(c => c.parentID === parentID && c.libraryID === libraryID),
-  );
+  const childrenOf = (parentID, includeTrashed) => collections
+    .filter(c => c.parentID === parentID && (includeTrashed || !c.deleted))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const descendantsOf = (parentID, includeTrashed) => childrenOf(parentID, includeTrashed)
+    .flatMap(c => [c, ...descendantsOf(c.id, includeTrashed)]);
+  Zotero.Collections.getByParent = vi.fn((parentID, recursive, includeTrashed) => (recursive
+    ? descendantsOf(parentID, includeTrashed)
+    : childrenOf(parentID, includeTrashed)));
   // Library-mode (scopeMode 'library') needs the full library listing.
   Zotero.Collections.getByLibrary = vi.fn((libraryID) =>
     collections.filter(c => c.libraryID === libraryID),
@@ -233,6 +247,103 @@ describe('UT-203: relativePathToCollection', () => {
   });
 });
 
+// ─── UT-203c — DIRECT-children matching (v3.1.1) ────────────────────────────
+// Zotero's signature is getByParent(parentCollectionID, recursive,
+// includeTrashed). Both resolver branches used to pass libraryID (always
+// truthy) as `recursive`, so the name match ran over a depth-first list of ALL
+// descendants and a same-named grandchild under an earlier-sorting sibling won:
+// with Research/Archive/Methods AND Research/Methods, the disk folder
+// Research/Methods resolved to Research/Archive/Methods.
+
+describe('UT-203c: relativePathToCollection matches DIRECT children only', () => {
+  // 'Archive' sorts before 'Methods', so a RECURSIVE listing of Research is
+  // [Archive, Archive/Methods, Methods] — the grandchild comes first.
+  function researchTree(researchParentID) {
+    return [
+      { id: 10, key: 'RESEARCH', name: 'Research', libraryID: 1, parentID: researchParentID },
+      { id: 11, key: 'ARCHIVE0', name: 'Archive',  libraryID: 1, parentID: 10 },
+      { id: 12, key: 'ARCHMETH', name: 'Methods',  libraryID: 1, parentID: 11 }, // Research/Archive/Methods
+      { id: 13, key: 'METHODS0', name: 'Methods',  libraryID: 1, parentID: 10 }, // Research/Methods
+    ];
+  }
+  // Collection-scope sync root that holds Research.
+  const inbox = () => ({ id: 1, key: 'ROOT1', name: 'Inbox', libraryID: 1, parentID: null });
+
+  function useLibraryScope() {
+    resetPrefs({ scopeMode: 'library', syncRootLibraryID: 1 });
+    Zotero.Libraries = { userLibraryID: 1, get: vi.fn(() => ({ libraryID: 1 })) };
+  }
+
+  function stubCollectionCreation(collections) {
+    let nextId = 100;
+    globalThis.Zotero.Collection = vi.fn(function () {
+      const self = {
+        name: '', libraryID: 0, parentID: null,
+        saveTx: vi.fn(async () => {
+          self.id = nextId++;
+          self.key = 'NEW' + self.id;
+          collections.push(self);
+          makeCollectionRegistry(collections);
+        }),
+      };
+      return self;
+    });
+  }
+
+  // Later tests rely on whatever Zotero.Collection stub was installed before
+  // this block; put it back so these tests don't change what they see.
+  let savedCollectionCtor;
+  beforeEach(() => { savedCollectionCtor = globalThis.Zotero.Collection; });
+  afterEach(() => { globalThis.Zotero.Collection = savedCollectionCtor; });
+
+  it('fixture sanity: the registry models Zotero (recursive → grandchild first; default → direct children)', () => {
+    makeCollectionRegistry(researchTree(null));
+    expect(Zotero.Collections.getByParent(10, true).map(c => c.key))
+      .toEqual(['ARCHIVE0', 'ARCHMETH', 'METHODS0']);
+    expect(Zotero.Collections.getByParent(10).map(c => c.key)).toEqual(['ARCHIVE0', 'METHODS0']);
+  });
+
+  it('library scope: "Research/Methods" resolves to the direct child, not Research/Archive/Methods', async () => {
+    useLibraryScope();
+    makeCollectionRegistry(researchTree(null));
+    const c = await relativePathToCollection('Research/Methods');
+    expect(c.key).toBe('METHODS0');
+  });
+
+  it('collection scope: "Research/Methods" resolves to the direct child (global and per-mapping ctx)', async () => {
+    resetPrefs({ syncRootCollectionKey: 'ROOT1', syncRootLibraryID: 1 });
+    makeCollectionRegistry([inbox(), ...researchTree(1)]);
+    expect((await relativePathToCollection('Research/Methods')).key).toBe('METHODS0');
+    // A per-mapping ctx whose sync root IS Research: 'Methods' → Research/Methods.
+    const ctx = { scopeMode: 'collection', syncRootCollectionKey: 'RESEARCH', syncRootLibraryID: 1 };
+    expect((await relativePathToCollection('Methods', {}, ctx)).key).toBe('METHODS0');
+  });
+
+  it('library scope + createIfMissing: creates Research/Methods when only Research/Archive/Methods exists', async () => {
+    useLibraryScope();
+    const collections = researchTree(null).filter(c => c.key !== 'METHODS0');
+    makeCollectionRegistry(collections);
+    stubCollectionCreation(collections);
+    const c = await relativePathToCollection('Research/Methods', { createIfMissing: true });
+    expect(c.key).not.toBe('ARCHMETH');
+    expect(c).toMatchObject({ name: 'Methods', parentID: 10, libraryID: 1 });
+    expect(globalThis.Zotero.Collection).toHaveBeenCalledTimes(1);
+    expect(collections.find(x => x.key === 'ARCHMETH').parentID).toBe(11); // grandchild untouched
+  });
+
+  it('collection scope + createIfMissing: creates Research/Methods when only Research/Archive/Methods exists', async () => {
+    resetPrefs({ syncRootCollectionKey: 'ROOT1', syncRootLibraryID: 1 });
+    const collections = [inbox(), ...researchTree(1).filter(c => c.key !== 'METHODS0')];
+    makeCollectionRegistry(collections);
+    stubCollectionCreation(collections);
+    const c = await relativePathToCollection('Research/Methods', { createIfMissing: true });
+    expect(c.key).not.toBe('ARCHMETH');
+    expect(c).toMatchObject({ name: 'Methods', parentID: 10, libraryID: 1 });
+    expect(globalThis.Zotero.Collection).toHaveBeenCalledTimes(1);
+    expect(collections.find(x => x.key === 'ARCHMETH').parentID).toBe(11); // grandchild untouched
+  });
+});
+
 // ─── UT-204 ────────────────────────────────────────────────────────────────
 
 describe('UT-204: isSpecialCollection', () => {
@@ -291,6 +402,60 @@ describe('UT-204: isSpecialCollection', () => {
 
   it('returns FALSE for a real collection tree row (C<id>) — only "C" is real', () => {
     expect(isSpecialCollection({ treeViewID: 'C123', key: 'ABC', name: 'Methods' })).toBe(false);
+  });
+});
+
+// ─── UT-204b — prefix ALLOWLIST (v3.1.1) ────────────────────────────────────
+// A non-empty string treeViewID is special unless it starts with 'C'. The old
+// 'DUTPSFL' denylist let Zotero 10's Y (Recently Read), R (Retracted Items),
+// HG (group header) and I<n> (fallback) ids — and any future marker — through
+// as real collections.
+
+describe('UT-204b: isSpecialCollection treats every non-"C" treeViewID as virtual', () => {
+  // Shape of a real Zotero.Collection: treeViewID is a PROTOTYPE getter that
+  // returns "C" + this.id (xpcom/data/collection.js).
+  class RealShapedCollection {
+    constructor(id, key, name) {
+      this.id = id; this.key = key; this.name = name; this.libraryID = 1; this.parentID = null;
+    }
+    get treeViewID() { return 'C' + this.id; }
+  }
+  const tagged = (treeViewID) => ({ id: 7, key: 'ABCD1234', name: 'x', libraryID: 1, treeViewID });
+
+  it('a real Zotero.Collection (prototype treeViewID "C<id>") is NOT special', () => {
+    const c = new RealShapedCollection(12, 'ABCD1234', 'Methods');
+    expect(c.treeViewID).toBe('C12');
+    expect(isSpecialCollection(c)).toBe(false);
+  });
+
+  it('Zotero 10 row markers the old denylist missed are special: Y1, R1, HG, I3', () => {
+    for (const id of ['Y1', 'R1', 'HG', 'I3']) {
+      expect(isSpecialCollection(tagged(id)), id).toBe(true);
+    }
+  });
+
+  it('every previously-known non-collection marker stays special: L1, S5, D1, U1, T1, P1, F1', () => {
+    for (const id of ['L1', 'S5', 'D1', 'U1', 'T1', 'P1', 'F1']) {
+      expect(isSpecialCollection(tagged(id)), id).toBe(true);
+    }
+  });
+
+  it('an unknown future marker is special (fail closed)', () => {
+    for (const id of ['X9', 'Z']) {
+      expect(isSpecialCollection(tagged(id)), id).toBe(true);
+    }
+  });
+
+  it('only the leading "C" is checked: C12 and a hypothetical future C1_ABCD stay real', () => {
+    expect(isSpecialCollection(tagged('C12'))).toBe(false);
+    expect(isSpecialCollection(tagged('C1_ABCD'))).toBe(false);
+  });
+
+  it('absent / undefined / numeric treeViewID on a collection-like object is not special (unchanged)', () => {
+    const plain = { id: 7, key: 'ABCD1234', name: 'Methods', libraryID: 1, parentID: null };
+    expect(isSpecialCollection(plain)).toBe(false);
+    expect(isSpecialCollection({ ...plain, treeViewID: undefined })).toBe(false);
+    expect(isSpecialCollection({ ...plain, treeViewID: 7 })).toBe(false);
   });
 });
 
@@ -868,5 +1033,335 @@ describe('UT-209: chooseCanonicalCollection (library mode)', () => {
     const item = { getCollections: () => [11, 10] }; // nested + top-level
     const c = await chooseCanonicalCollection(item, null);
     expect(c.key).toBe('PROJ'); // shorter path wins
+  });
+});
+
+// ─── UT-210 — letter-case-only siblings on macOS / Windows (ZW311-DS-05) ────
+// On APFS / NTFS defaults a folder "methods" IS the collection "Methods". With
+// an exact-name-only match the scan created a duplicate sibling "methods" that
+// shared the folder. macOS / Windows now reuse a UNIQUE case-insensitive
+// sibling, and refuse (null, nothing created) when several match; Linux
+// (case-sensitive by default) keeps matching exactly.
+
+describe('UT-210: relativePathToCollection reuses a letter-case-only sibling on macOS / Windows', () => {
+  let saved;
+  beforeEach(() => {
+    saved = {
+      isMac: Zotero.isMac, isWin: Zotero.isWin, isLinux: Zotero.isLinux,
+      Collection: globalThis.Zotero.Collection, Libraries: Zotero.Libraries,
+    };
+  });
+  afterEach(() => {
+    Zotero.isMac = saved.isMac;
+    Zotero.isWin = saved.isWin;
+    Zotero.isLinux = saved.isLinux;
+    globalThis.Zotero.Collection = saved.Collection;
+    Zotero.Libraries = saved.Libraries;
+  });
+
+  function usePlatform(name) {
+    Zotero.isMac = name === 'mac';
+    Zotero.isWin = name === 'win';
+    Zotero.isLinux = name === 'linux';
+  }
+  function useLibraryScope() {
+    resetPrefs({ scopeMode: 'library', syncRootLibraryID: 1 });
+    Zotero.Libraries = { userLibraryID: 1, get: vi.fn(() => ({ libraryID: 1 })) };
+  }
+  function useCollectionScope() {
+    resetPrefs({ syncRootCollectionKey: 'ROOT1', syncRootLibraryID: 1 });
+  }
+  // Library-scope tree (top level) / collection-scope tree (under Inbox).
+  const libraryTree = () => [
+    { id: 10, key: 'METHODS0', name: 'Methods', libraryID: 1, parentID: null },
+    { id: 11, key: 'SUBTOPIC', name: 'Subtopic', libraryID: 1, parentID: 10 },
+  ];
+  const collectionTree = () => [
+    { id: 1, key: 'ROOT1', name: 'Inbox', libraryID: 1, parentID: null },
+    { id: 10, key: 'METHODS0', name: 'Methods', libraryID: 1, parentID: 1 },
+  ];
+  function stubCreation(collections) {
+    let nextId = 100;
+    globalThis.Zotero.Collection = vi.fn(function () {
+      const self = {
+        name: '', libraryID: 0, parentID: null,
+        saveTx: vi.fn(async () => {
+          self.id = nextId++;
+          self.key = 'NEW' + self.id;
+          collections.push(self);
+          makeCollectionRegistry(collections);
+        }),
+      };
+      return self;
+    });
+  }
+
+  for (const platform of ['mac', 'win']) {
+    it(`${platform}, library scope: "methods" reuses the existing "Methods" — no sibling created`, async () => {
+      usePlatform(platform);
+      useLibraryScope();
+      const collections = libraryTree();
+      makeCollectionRegistry(collections);
+      stubCreation(collections);
+
+      const c = await relativePathToCollection('methods', { createIfMissing: true });
+
+      expect(c.key).toBe('METHODS0');
+      expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+    });
+
+    it(`${platform}, library scope: nested "METHODS/subtopic" reuses Methods/Subtopic`, async () => {
+      usePlatform(platform);
+      useLibraryScope();
+      const collections = libraryTree();
+      makeCollectionRegistry(collections);
+      stubCreation(collections);
+
+      const c = await relativePathToCollection('METHODS/subtopic', { createIfMissing: true });
+
+      expect(c.key).toBe('SUBTOPIC');
+      expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+    });
+
+    it(`${platform}, collection scope: "methods" reuses the existing "Methods" under the sync root`, async () => {
+      usePlatform(platform);
+      useCollectionScope();
+      const collections = collectionTree();
+      makeCollectionRegistry(collections);
+      stubCreation(collections);
+
+      const c = await relativePathToCollection('methods', { createIfMissing: true });
+
+      expect(c.key).toBe('METHODS0');
+      expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+    });
+
+    it(`${platform}: several letter-case variants ("Methods", "METHODS") → null and NOTHING is created (both scopes)`, async () => {
+      usePlatform(platform);
+      useLibraryScope();
+      const lib = [...libraryTree(), { id: 12, key: 'METHODS1', name: 'METHODS', libraryID: 1, parentID: null }];
+      makeCollectionRegistry(lib);
+      stubCreation(lib);
+      expect(await relativePathToCollection('methods', { createIfMissing: true })).toBe(null);
+      expect(await relativePathToCollection('methods')).toBe(null);
+      expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+
+      useCollectionScope();
+      const coll = [...collectionTree(), { id: 12, key: 'METHODS1', name: 'METHODS', libraryID: 1, parentID: 1 }];
+      makeCollectionRegistry(coll);
+      stubCreation(coll);
+      expect(await relativePathToCollection('methods', { createIfMissing: true })).toBe(null);
+      expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+    });
+
+    it(`${platform}: an EXACT match wins over a letter-case variant`, async () => {
+      usePlatform(platform);
+      useLibraryScope();
+      const collections = [...libraryTree(), { id: 12, key: 'LOWER000', name: 'methods', libraryID: 1, parentID: null }];
+      makeCollectionRegistry(collections);
+      stubCreation(collections);
+
+      expect((await relativePathToCollection('methods', { createIfMissing: true })).key).toBe('LOWER000');
+      expect((await relativePathToCollection('Methods', { createIfMissing: true })).key).toBe('METHODS0');
+      expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+    });
+
+    it(`${platform}: a lookup WITHOUT createIfMissing resolves the unique variant too (stays consistent with create)`, async () => {
+      usePlatform(platform);
+      useLibraryScope();
+      makeCollectionRegistry(libraryTree());
+
+      expect((await relativePathToCollection('methods')).key).toBe('METHODS0');
+    });
+
+    it(`${platform}: a genuinely new name is still created`, async () => {
+      usePlatform(platform);
+      useLibraryScope();
+      const collections = libraryTree();
+      makeCollectionRegistry(collections);
+      stubCreation(collections);
+
+      const c = await relativePathToCollection('Results', { createIfMissing: true });
+
+      expect(c).toMatchObject({ name: 'Results', libraryID: 1 });
+      expect(globalThis.Zotero.Collection).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('linux (case-sensitive default), library scope: "methods" still gets its own collection — unchanged', async () => {
+    usePlatform('linux');
+    useLibraryScope();
+    const collections = libraryTree();
+    makeCollectionRegistry(collections);
+    stubCreation(collections);
+
+    const c = await relativePathToCollection('methods', { createIfMissing: true });
+
+    expect(c).toMatchObject({ name: 'methods', libraryID: 1 });
+    expect(c.key).not.toBe('METHODS0');
+    expect(globalThis.Zotero.Collection).toHaveBeenCalledTimes(1);
+  });
+
+  it('linux, collection scope: exact match only — lookup "methods" → null, create → new collection', async () => {
+    usePlatform('linux');
+    useCollectionScope();
+    const collections = collectionTree();
+    makeCollectionRegistry(collections);
+    stubCreation(collections);
+
+    expect(await relativePathToCollection('methods')).toBe(null);
+    const c = await relativePathToCollection('methods', { createIfMissing: true });
+    expect(c).toMatchObject({ name: 'methods', parentID: 1 });
+    expect(globalThis.Zotero.Collection).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ─── UT-211 — Zotero-canonical name matching (CP-NFC-01) ───────────────────
+// Zotero stores every collection name as value.trim().normalize() (NFC;
+// xpcom/data/dataObject.js _set('name')). Finder writes folder names in NFD and
+// Gecko returns them verbatim, so a raw compare never matched an accented
+// Finder-made folder and EVERY import created another identical collection.
+// Segments are now canonicalized the same way before matching (all platforms).
+
+describe('UT-211: relativePathToCollection matches in Zotero\'s canonical name form (NFC + trim)', () => {
+  const NFC_ETUDES = '\u00C9tudes';   // "Études" precomposed (how Zotero stores it)
+  const NFD_ETUDES = 'E\u0301tudes';  // "Études" decomposed (how Finder writes it)
+  let saved;
+  beforeEach(() => {
+    saved = { isMac: Zotero.isMac, isWin: Zotero.isWin, isLinux: Zotero.isLinux,
+      Collection: globalThis.Zotero.Collection, Libraries: Zotero.Libraries };
+    resetPrefs({ scopeMode: 'library', syncRootLibraryID: 1 });
+    Zotero.Libraries = { userLibraryID: 1, get: vi.fn(() => ({ libraryID: 1 })) };
+  });
+  afterEach(() => {
+    Zotero.isMac = saved.isMac; Zotero.isWin = saved.isWin; Zotero.isLinux = saved.isLinux;
+    globalThis.Zotero.Collection = saved.Collection;
+    Zotero.Libraries = saved.Libraries;
+  });
+  function usePlatform(name) {
+    Zotero.isMac = name === 'mac'; Zotero.isWin = name === 'win'; Zotero.isLinux = name === 'linux';
+  }
+  // Like Zotero: the stored name is canonicalized on save.
+  function stubCanonicalCreation(collections) {
+    let nextId = 200;
+    globalThis.Zotero.Collection = vi.fn(function () {
+      const self = {
+        name: '', libraryID: 0, parentID: null,
+        saveTx: vi.fn(async () => {
+          self.name = String(self.name).trim().normalize();
+          self.id = nextId++;
+          self.key = 'NEW' + self.id;
+          collections.push(self);
+          makeCollectionRegistry(collections);
+        }),
+      };
+      return self;
+    });
+  }
+
+  it('sanity: the two spellings differ as raw strings and are equal once NFC-normalized', () => {
+    expect(NFD_ETUDES).not.toBe(NFC_ETUDES);
+    expect(NFD_ETUDES.normalize()).toBe(NFC_ETUDES);
+  });
+
+  for (const platform of ['mac', 'win', 'linux']) {
+    it(`${platform}: a Finder (NFD) folder name matches the existing NFC collection — nothing created`, async () => {
+      usePlatform(platform);
+      const collections = [{ id: 10, key: 'ETUDES00', name: NFC_ETUDES, libraryID: 1, parentID: null }];
+      makeCollectionRegistry(collections);
+      stubCanonicalCreation(collections);
+
+      const c = await relativePathToCollection(NFD_ETUDES, { createIfMissing: true });
+
+      expect(c.key).toBe('ETUDES00');
+      expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+    });
+  }
+
+  it('repeated imports into a new NFD folder create exactly ONE collection (idempotent)', async () => {
+    usePlatform('linux'); // exact pass only — proves this does not rely on the case pass
+    const collections = [];
+    makeCollectionRegistry(collections);
+    stubCanonicalCreation(collections);
+
+    const first = await relativePathToCollection(NFD_ETUDES, { createIfMissing: true });
+    const second = await relativePathToCollection(NFD_ETUDES, { createIfMissing: true });
+    const third = await relativePathToCollection(`${NFD_ETUDES}/Notes`, { createIfMissing: true });
+
+    expect(second.key).toBe(first.key);
+    expect(collections.filter(c => c.parentID == null).map(c => c.name)).toEqual([NFC_ETUDES]);
+    expect(third.parentID).toBe(first.id);
+    expect(globalThis.Zotero.Collection).toHaveBeenCalledTimes(2); // Études + Notes, nothing more
+  });
+
+  it('outer whitespace in a folder name matches the trimmed collection name', async () => {
+    usePlatform('linux');
+    const collections = [{ id: 10, key: 'METHODS0', name: 'Methods', libraryID: 1, parentID: null }];
+    makeCollectionRegistry(collections);
+    stubCanonicalCreation(collections);
+
+    const c = await relativePathToCollection(' Methods ', { createIfMissing: true });
+
+    expect(c.key).toBe('METHODS0');
+    expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+  });
+
+  it('mac: an NFD spelling differing also in letter case still reuses the unique variant', async () => {
+    usePlatform('mac');
+    const collections = [{ id: 10, key: 'ETUDES00', name: NFC_ETUDES, libraryID: 1, parentID: null }];
+    makeCollectionRegistry(collections);
+    stubCanonicalCreation(collections);
+
+    const c = await relativePathToCollection('e\u0301tudes', { createIfMissing: true });
+
+    expect(c.key).toBe('ETUDES00');
+    expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+  });
+
+  it('CJK names are unaffected (no decomposition) and still match exactly', async () => {
+    usePlatform('mac');
+    const collections = [{ id: 10, key: 'SIKAO000', name: '\u601D\u8003', libraryID: 1, parentID: null }];
+    makeCollectionRegistry(collections);
+    stubCanonicalCreation(collections);
+
+    const c = await relativePathToCollection('\u601D\u8003', { createIfMissing: true });
+
+    expect(c.key).toBe('SIKAO000');
+  });
+});
+
+// ─── UT-212 — a letter-case-ambiguous folder name is surfaced once (CP-AMB-01) ─
+describe('UT-212: an ambiguous folder name returns null AND raises one visible warning per session', () => {
+  let saved;
+  beforeEach(() => {
+    saved = { isMac: Zotero.isMac, isWin: Zotero.isWin, Libraries: Zotero.Libraries };
+    Zotero.isMac = true; Zotero.isWin = false;
+    resetPrefs({ scopeMode: 'library', syncRootLibraryID: 1 });
+    Zotero.Libraries = { userLibraryID: 1, get: vi.fn(() => ({ libraryID: 1 })) };
+    warningSink._resetForTesting();
+  });
+  afterEach(() => {
+    Zotero.isMac = saved.isMac; Zotero.isWin = saved.isWin; Zotero.Libraries = saved.Libraries;
+  });
+
+  it('two case-variants: null, nothing created, exactly one unknown-target warning across repeated scans', async () => {
+    const collections = [
+      { id: 10, key: 'PROJLOW0', name: 'projects', libraryID: 1, parentID: null },
+      { id: 11, key: 'PROJUP00', name: 'PROJECTS', libraryID: 1, parentID: null },
+    ];
+    makeCollectionRegistry(collections);
+    const ctorBefore = globalThis.Zotero.Collection;
+    globalThis.Zotero.Collection = vi.fn();
+    try {
+      expect(await relativePathToCollection('Projects', { createIfMissing: true })).toBe(null);
+      expect(await relativePathToCollection('Projects', { createIfMissing: true })).toBe(null);
+      expect(globalThis.Zotero.Collection).not.toHaveBeenCalled();
+    } finally {
+      globalThis.Zotero.Collection = ctorBefore;
+    }
+    const recent = warningSink.getRecent(20).filter(w => w.reason === 'ambiguous-name');
+    expect(recent).toHaveLength(1);
+    expect(recent[0].category).toBe(warningSink.WARNING_CATEGORY.UNKNOWN_TARGET);
+    expect(recent[0].message).toMatch(/differ only in letter case/);
   });
 });

@@ -8,7 +8,9 @@
  *
  *   REINSTATE     — Re-add to Zotero sync root
  *   KEEP_LOCAL    — Keep local file but stop syncing it
- *   TRASH         — Move local file to OS trash
+ *   TRASH         — Move local file to OS trash (only where the platform
+ *                   has one — no supported Zotero does; see
+ *                   `isOSTrashAvailable`. Otherwise the file is KEPT.)
  *   MOVE_OUTSIDE  — Move local file outside the watch folder
  *
  * `resolve(record, action, opts)` is the single entry point for files.
@@ -20,6 +22,18 @@
  * Internal handlers receive a `ctx` object so the resolver can be
  * unit-tested with stubs in place of the live tracking store / Zotero /
  * IOUtils.
+ *
+ * Every record is resolved against its OWN watch folder (3.1.1, ZW311-DS-04):
+ * the root, sync root and tracking-store key all come from the record's
+ * `mappingId` (see `_mappingForRecord`), never from the legacy `sourcePath`
+ * scalar, which is stale in the folder-list model. An unresolvable mapping
+ * refuses every disk/Zotero action with `no-watch-root`.
+ *
+ * Disk moves are fail-closed (3.1.1): a read-only existence pre-check first,
+ * then a FILE moves with one `IOUtils.move(…, {noOverwrite: true})` and a
+ * FOLDER with one atomic `nsIFile.renameTo` (`_renameDirNoCopy`, ZW311-DS-02)
+ * — never IOUtils.move for a directory, never a copy fallback, never a
+ * cleanup/rollback delete.
  *
  * Every handler that mutates the tracking store wraps the mutation in
  * a rollback guard: the pre-mutation snapshot is captured first, the
@@ -36,10 +50,43 @@ import {
   STATE,
 } from './trackingStore.mjs';
 import { resolveSyncRoot, relativePathToCollection } from './canonicalPath.mjs';
-import { getPref, getFileHash } from './utils.mjs';
+import { getFileHash } from './utils.mjs';
 import { report as reportWarning, WARNING_CATEGORY } from './warningSink.mjs';
+import {
+  getMappingById,
+  getActiveMappings,
+  isMultiMappingActive,
+  LEGACY_MAPPING_ID,
+} from './mappings.mjs';
 
 const TRASH_DIRNAME = '.zotero-watch-trash';
+
+// Shown when a TRASH resolution is requested on a platform without an
+// OS-trash API (all supported Zotero versions — see isOSTrashAvailable).
+const OS_TRASH_UNAVAILABLE_MSG = 'This version of Zotero cannot move files or '
+  + 'folders to the system trash, so nothing was moved or deleted. Use "Move '
+  + 'outside watch folder", or delete it yourself.';
+
+// ZW311-DS-04: the record's watch folder (mapping) cannot be resolved.
+const NO_WATCH_ROOT_MSG = 'The watch folder this item belongs to is no longer '
+  + 'set up (or could not be determined), so nothing was moved or changed.';
+
+// ZW311-DS-01: "Discard local edit" on a linked attachment. Zotero's file IS
+// the watch-folder file, so "restore from Zotero" would copy it onto itself.
+const LINKED_FILE_DISCARD_MSG = 'This PDF is a linked file: the copy in your '
+  + 'watch folder is the only copy, so there is no separate Zotero copy to '
+  + 'restore it from. Nothing was changed. Use "Re-stamp baseline" to keep your '
+  + 'edit, or "Pause syncing this file".';
+
+// ZW311-DS-01: the attachment path and the watch-folder path (may) name one file.
+const SAME_FILE_DISCARD_MSG = 'Zotero\'s copy of this attachment is (or may be) '
+  + 'the same file as the one in your watch folder, so restoring one from the '
+  + 'other would erase it. Nothing was changed.';
+
+// NS_ERROR_FILE_ACCESS_DENIED (2152857621). nsIFile.renameTo reports a
+// cross-volume rename with it (Unix EXDEV, Windows ERROR_NOT_SAME_DEVICE) —
+// and a plain permission refusal too.
+const NS_ERROR_FILE_ACCESS_DENIED = 0x80520015;
 
 export const RESOLUTION_ACTION = Object.freeze({
   REINSTATE: 'reinstate',
@@ -112,12 +159,54 @@ export function listSuppressedCollections(store) {
  * `name` is the on-disk name in plugin trash (the source-of-truth for
  * the restore move).
  *
+ * Lists the plugin trash of EVERY active watch folder (ZW311-DS-04) — the
+ * one synthesized legacy root on a single-root install, each listed folder
+ * in the folder-list model (an empty list lists nothing; the stale
+ * `sourcePath` scalar is never consulted there). Each entry carries the
+ * `mappingId` + `watchRoot` it was found under; `restoreTrashedFolder`
+ * resolves the destination from `mappingId`.
+ *
  * @param {Object} [opts]
- * @param {string} [opts.watchRoot] - Override the `sourcePath` pref.
- * @returns {Promise<Array<{name: string, originalName: string, fullPath: string}>>}
+ * @param {string} [opts.watchRoot] - Test seam: list only this root (entries
+ *   then carry no `mappingId`).
+ * @returns {Promise<Array<{name: string, originalName: string, fullPath: string, mappingId?: string, watchRoot: string}>>}
  */
 export async function listTrashedFolders(opts = {}) {
-  const watchRoot = opts.watchRoot ?? getPref('sourcePath');
+  const roots = _trashListingRoots(opts);
+  const out = [];
+  for (const { watchRoot, mappingId } of roots) {
+    for (const entry of await _listTrashedFoldersIn(watchRoot)) {
+      out.push({ ...entry, mappingId, watchRoot });
+    }
+  }
+  // Newest-first ordering is friendliest in the UI.
+  out.sort((a, b) => b.name.localeCompare(a.name));
+  return out;
+}
+
+/**
+ * The watch roots whose plugin trash `listTrashedFolders` enumerates: the
+ * explicit `opts.watchRoot` (test seam), else every active mapping's root
+ * (deduped). Never throws.
+ * @returns {Array<{watchRoot: string, mappingId: (string|undefined)}>}
+ */
+function _trashListingRoots(opts) {
+  if (opts && opts.watchRoot !== undefined && opts.watchRoot !== null) {
+    return opts.watchRoot ? [{ watchRoot: opts.watchRoot, mappingId: undefined }] : [];
+  }
+  let active = [];
+  try { active = getActiveMappings() || []; } catch (_e) { active = []; }
+  const seen = new Set();
+  const roots = [];
+  for (const m of active) {
+    if (!m || typeof m.sourcePath !== 'string' || !m.sourcePath || seen.has(m.sourcePath)) continue;
+    seen.add(m.sourcePath);
+    roots.push({ watchRoot: m.sourcePath, mappingId: m.id || LEGACY_MAPPING_ID });
+  }
+  return roots;
+}
+
+async function _listTrashedFoldersIn(watchRoot) {
   if (!watchRoot) return [];
   const trashAbs = PathUtils.join(watchRoot, TRASH_DIRNAME);
   let exists = false;
@@ -142,8 +231,6 @@ export async function listTrashedFolders(opts = {}) {
     const originalName = m ? m[1] : name;
     out.push({ name, originalName, fullPath: child });
   }
-  // Newest-first ordering is friendliest in the UI.
-  out.sort((a, b) => b.name.localeCompare(a.name));
   return out;
 }
 
@@ -156,24 +243,32 @@ export async function listTrashedFolders(opts = {}) {
  * cycle picks up the contained files and imports them into the
  * recreated collection.
  *
- * Returns `{ok: true, restoredTo}` on success or `{ok: false, reason, error?}`
- * otherwise. Does NOT re-link previously-deleted Zotero attachments —
- * folder deletes drop tracking + don't tombstone (per spec, collection
- * removal is a scope change). Re-import happens via the normal scanner.
+ * The watch root (and the collection target) is the entry's OWN mapping
+ * (`entry.mappingId`, as tagged by `listTrashedFolders`; absent = the legacy
+ * mapping) — `no-watch-root` when it cannot be resolved (ZW311-DS-04). The
+ * move is ONE atomic rename (`_renameDirNoCopy`, ZW311-DS-02).
  *
- * @param {{name: string, originalName?: string}} entry
+ * Returns `{ok: true, restoredTo}` on success or `{ok: false, reason, error?}`
+ * otherwise (`destination-exists` / `cross-volume` / `io-error` leave the
+ * folder in plugin trash: nothing is copied, overwritten or removed). Does NOT
+ * re-link previously-deleted Zotero attachments — folder deletes drop
+ * tracking + don't tombstone (per spec, collection removal is a scope
+ * change). Re-import happens via the normal scanner.
+ *
+ * @param {{name: string, originalName?: string, mappingId?: string}} entry
  *   `name` is the on-disk name inside plugin trash; `originalName`
  *   (optional) is the user-meaningful name to restore to. When omitted,
  *   the timestamp-suffix-stripped form of `name` is used.
  * @param {Object} [opts]
- * @param {string} [opts.watchRoot]
+ * @param {string} [opts.watchRoot] - Test seam: override the watch root.
  */
 export async function restoreTrashedFolder(entry, opts = {}) {
   if (!entry || typeof entry.name !== 'string' || !entry.name) {
     return { ok: false, reason: 'invalid-entry' };
   }
-  const watchRoot = opts.watchRoot ?? getPref('sourcePath');
-  if (!watchRoot) return { ok: false, reason: 'no-watch-root' };
+  const mapping = _mappingForRecord(entry);
+  const watchRoot = opts.watchRoot ?? mapping?.sourcePath;
+  if (!watchRoot) return { ok: false, reason: 'no-watch-root', error: NO_WATCH_ROOT_MSG };
 
   const srcAbs = PathUtils.join(watchRoot, TRASH_DIRNAME, entry.name);
   if (!(await IOUtils.exists(srcAbs).catch(() => false))) {
@@ -185,33 +280,45 @@ export async function restoreTrashedFolder(entry, opts = {}) {
   let dstRel = stripped;
   let dstAbs = PathUtils.join(watchRoot, dstRel);
 
-  // RST.6 collision: existing local file/dir at the target → suffix.
-  if (await IOUtils.exists(dstAbs).catch(() => false)) {
+  // RST.6 collision: existing local file/dir at the target → suffix. An
+  // exists() error counts as occupied (fail-closed).
+  if (await IOUtils.exists(dstAbs).catch(() => true)) {
     const stamp = Date.now();
     dstRel = `${stripped}.restored.${stamp}`;
     dstAbs = PathUtils.join(watchRoot, dstRel);
-  }
-
-  try {
-    await IOUtils.move(srcAbs, dstAbs);
-  } catch (moveErr) {
-    // Cross-FS fallback (rare for same-watch-root moves).
-    try {
-      await IOUtils.copy(srcAbs, dstAbs, { recursive: true });
-      await IOUtils.remove(srcAbs, { recursive: true });
-    } catch (copyErr) {
-      try { await IOUtils.remove(dstAbs, { recursive: true, ignoreAbsent: true }); }
-      catch (_e) { /* best effort */ }
-      return { ok: false, reason: 'io-error', error: String(copyErr?.message ?? copyErr) };
+    // Suffixed target occupied too (or unknowable) → refuse, folder stays in
+    // plugin trash. Never move onto/into an existing path.
+    if (await IOUtils.exists(dstAbs).catch(() => true)) {
+      return { ok: false, reason: 'destination-exists', error: `"${stripped}" is occupied (or could not be checked); the folder was left in the plugin trash` };
     }
   }
 
-  // Re-create the Zotero collection chain under the sync root. The next
-  // scan cycle picks up the files inside and imports them. Best-effort:
+  // ONE atomic rename — never IOUtils.move for a folder (its cross-volume
+  // fallback copies what it can, skips the rest, then deletes the source).
+  // The folder stays in plugin trash on any failure; nothing is copied or
+  // removed (the old fallback's rollback recursively removed dstAbs — a
+  // directory this call may never have created).
+  try {
+    _renameDirNoCopy(srcAbs, dstAbs);
+  } catch (moveErr) {
+    if (_isRenameRefusedError(moveErr)) {
+      return { ok: false, reason: 'cross-volume', error: _crossVolumeMsg(srcAbs, dstAbs, 'in the plugin trash') };
+    }
+    return { ok: false, reason: 'io-error', error: String(moveErr?.message ?? moveErr) };
+  }
+
+  // Re-create the Zotero collection chain under the entry's own target. The
+  // next scan cycle picks up the files inside and imports them. Best-effort:
   // a failure here doesn't roll back the disk move (the user can still
   // see the folder + work with it manually).
   try {
-    await relativePathToCollection(dstRel, { createIfMissing: true });
+    const coll = await relativePathToCollection(dstRel, { createIfMissing: true }, mapping || undefined);
+    if (!coll) {
+      // CP-AMB-01: nothing resolved or created (e.g. the name matches several
+      // collections differing only in letter case) — say so instead of a
+      // silent success; files in the folder would otherwise never import.
+      return { ok: true, restoredTo: dstRel, warning: 'collection-unresolved: no single Zotero collection matches this folder name (e.g. several differ only in letter case) — rename one' };
+    }
   } catch (e) {
     return { ok: true, restoredTo: dstRel, warning: `collection-recreate-failed: ${e?.message ?? e}` };
   }
@@ -262,6 +369,9 @@ export function listMissing(store) {
  * @param {string} localPath - localPath of the MISSING FileRecord.
  * @param {object} [opts]
  * @param {object} [opts.store] - Test seam: override the singleton store.
+ * @param {string} [opts.mappingId] - The record's watch folder (default
+ *   'legacy'). Two watch folders can track the same relative path; without
+ *   it the 'legacy' record would be forgotten instead (ZW311-DS-04).
  * @returns {Promise<{ok: boolean, reason?: string, error?: string}>}
  */
 export async function stopTrackingMissing(localPath, opts = {}) {
@@ -270,9 +380,10 @@ export async function stopTrackingMissing(localPath, opts = {}) {
   }
   const store = opts.store || getTrackingStore();
   if (!store) return { ok: false, reason: 'no-store' };
+  const mappingId = _recordMappingId(opts);
 
   let record;
-  try { record = store.getByLocalPath(localPath); }
+  try { record = store.getByLocalPath(localPath, mappingId); }
   catch (_e) { record = null; }
   if (!record || record.type !== 'file') {
     return { ok: false, reason: 'invalid-record' };
@@ -285,7 +396,7 @@ export async function stopTrackingMissing(localPath, opts = {}) {
   // record exactly as it was. TRACKING-ONLY: store.remove() drops the
   // tracking entry; there is no Zotero item delete/trash/erase here.
   const snapshot = _snapshotFileRecord(record);
-  store.remove(localPath);
+  store.remove(localPath, mappingId);
   try {
     await store.save();
   } catch (saveErr) {
@@ -304,6 +415,8 @@ export async function stopTrackingMissing(localPath, opts = {}) {
  * @param {object} [opts]
  * @param {string} [opts.targetDir] - Required for MOVE_OUTSIDE.
  * @param {object} [opts.store] - Test seam: override the singleton store.
+ * @param {object} [opts.syncRoot] - Test seam: override sync-root info.
+ * @param {string} [opts.watchRoot] - Test seam: override the record's watch root.
  * @returns {Promise<{ok: boolean, reason?: string, error?: string}>}
  */
 export async function resolve(record, action, opts = {}) {
@@ -313,20 +426,28 @@ export async function resolve(record, action, opts = {}) {
   const store = opts.store || getTrackingStore();
   if (!store) return { ok: false, reason: 'no-store' };
 
-  const watchRoot = opts.watchRoot ?? getPref('sourcePath');
-  if (!watchRoot && action !== RESOLUTION_ACTION.REINSTATE) {
-    // REINSTATE doesn't need the watch root because no IO happens on disk.
-    return { ok: false, reason: 'no-watch-root' };
+  // ZW311-DS-04: the record's OWN watch folder — never the sourcePath scalar.
+  const mapping = _mappingForRecord(record);
+  const watchRoot = opts.watchRoot ?? mapping?.sourcePath;
+  if (!watchRoot && action !== RESOLUTION_ACTION.REINSTATE
+                 && action !== RESOLUTION_ACTION.KEEP_LOCAL) {
+    // REINSTATE and KEEP_LOCAL do no disk IO, so they don't need the watch
+    // root (KEEP_LOCAL only re-states the record) — otherwise a record whose
+    // mapping is gone could never be dismissed (SR-KEEP-01).
+    return _noWatchRoot();
   }
 
   let syncRoot = opts.syncRoot;
   if (typeof syncRoot === 'undefined' && action === RESOLUTION_ACTION.REINSTATE) {
-    try { syncRoot = await resolveSyncRoot(); }
+    // REINSTATE mutates Zotero under the record's own target: an unresolvable
+    // mapping must not fall back to the legacy sync-root scalars.
+    if (!mapping) return _noWatchRoot();
+    try { syncRoot = await resolveSyncRoot(mapping); }
     catch (e) { return { ok: false, reason: 'sync-root-error', error: String(e?.message ?? e) }; }
     if (!syncRoot) return { ok: false, reason: 'no-sync-root' };
   }
 
-  const ctx = { store, watchRoot, syncRoot, opts };
+  const ctx = { store, watchRoot, syncRoot, mapping, opts };
   switch (action) {
     case RESOLUTION_ACTION.REINSTATE:    return _reinstate(record, ctx);
     case RESOLUTION_ACTION.KEEP_LOCAL:   return _keepLocal(record, ctx);
@@ -356,20 +477,23 @@ export async function resolveCollection(record, action, opts = {}) {
   const store = opts.store || getTrackingStore();
   if (!store) return { ok: false, reason: 'no-store' };
 
-  const watchRoot = opts.watchRoot ?? getPref('sourcePath');
+  // ZW311-DS-04: the record's OWN watch folder — never the sourcePath scalar.
+  const mapping = _mappingForRecord(record);
+  const watchRoot = opts.watchRoot ?? mapping?.sourcePath;
   if (!watchRoot && action !== COLLECTION_RESOLUTION_ACTION.REINSTATE
                  && action !== COLLECTION_RESOLUTION_ACTION.KEEP_LOCAL) {
-    return { ok: false, reason: 'no-watch-root' };
+    return _noWatchRoot();
   }
 
   let syncRoot = opts.syncRoot;
   if (typeof syncRoot === 'undefined' && action === COLLECTION_RESOLUTION_ACTION.REINSTATE) {
-    try { syncRoot = await resolveSyncRoot(); }
+    if (!mapping) return _noWatchRoot();
+    try { syncRoot = await resolveSyncRoot(mapping); }
     catch (e) { return { ok: false, reason: 'sync-root-error', error: String(e?.message ?? e) }; }
     if (!syncRoot) return { ok: false, reason: 'no-sync-root' };
   }
 
-  const ctx = { store, watchRoot, syncRoot, opts };
+  const ctx = { store, watchRoot, syncRoot, mapping, opts };
   switch (action) {
     case COLLECTION_RESOLUTION_ACTION.REINSTATE:    return _reinstateCollection(record, ctx);
     case COLLECTION_RESOLUTION_ACTION.KEEP_LOCAL:   return _keepLocalCollection(record, ctx);
@@ -400,24 +524,75 @@ export async function resolveConflict(record, action, opts = {}) {
   const store = opts.store || getTrackingStore();
   if (!store) return { ok: false, reason: 'no-store' };
 
-  const watchRoot = opts.watchRoot ?? getPref('sourcePath');
+  // ZW311-DS-04: the record's OWN watch folder — never the sourcePath scalar.
+  const mapping = _mappingForRecord(record);
+  const watchRoot = opts.watchRoot ?? mapping?.sourcePath;
   if (!watchRoot && action !== CONFLICT_RESOLUTION_ACTION.PAUSE_SYNC) {
-    return { ok: false, reason: 'no-watch-root' };
+    return _noWatchRoot();
   }
 
   let syncRoot = opts.syncRoot;
   if (typeof syncRoot === 'undefined' && action === CONFLICT_RESOLUTION_ACTION.DISCARD_LOCAL) {
-    try { syncRoot = await resolveSyncRoot(); }
+    if (!mapping) return _noWatchRoot();
+    try { syncRoot = await resolveSyncRoot(mapping); }
     catch (e) { return { ok: false, reason: 'sync-root-error', error: String(e?.message ?? e) }; }
     if (!syncRoot) return { ok: false, reason: 'no-sync-root' };
   }
 
-  const ctx = { store, watchRoot, syncRoot, opts };
+  const ctx = { store, watchRoot, syncRoot, mapping, opts };
   switch (action) {
     case CONFLICT_RESOLUTION_ACTION.RESTAMP_BASELINE: return _restampBaseline(record, ctx);
     case CONFLICT_RESOLUTION_ACTION.DISCARD_LOCAL:    return _discardLocal(record, ctx);
     case CONFLICT_RESOLUTION_ACTION.PAUSE_SYNC:       return _pauseSyncFile(record, ctx);
     default: return { ok: false, reason: 'unknown-action' };
+  }
+}
+
+/**
+ * The absolute watch folder a tracking record (or plugin-trash entry) belongs
+ * to — the root every resolution of it acts under — or `null` when its
+ * mapping cannot be resolved (ZW311-DS-04; see `_mappingForRecord`). Used by
+ * the prefs pane to show which watch folder an item lives in. Never throws.
+ *
+ * @param {{mappingId?: string}} record
+ * @returns {string|null}
+ */
+export function watchRootForRecord(record) {
+  const mapping = _mappingForRecord(record);
+  return (mapping && mapping.sourcePath) || null;
+}
+
+/**
+ * Whether "Discard local edit (restore from Zotero)" can be offered for a
+ * CONFLICT_BLOCKED FileRecord (ZW311-DS-01). `false` for a linked-file
+ * attachment (the watch-folder file IS Zotero's only copy — "restoring" it
+ * would copy the file onto itself and truncate it) and whenever that cannot
+ * be ruled out: unresolvable mapping / sync root / attachment, or any error.
+ * The prefs pane hides the choice when false; `_discardLocal` re-checks at
+ * action time regardless. Read-only.
+ *
+ * @param {object} record - FileRecord.
+ * @param {object} [opts]
+ * @param {object} [opts.syncRoot] - Test seam: override sync-root info.
+ * @returns {Promise<boolean>}
+ */
+export async function canDiscardLocal(record, opts = {}) {
+  try {
+    if (!record || typeof record !== 'object' || record.type !== 'file' || !record.zoteroAttachmentKey) {
+      return false;
+    }
+    let syncRoot = opts.syncRoot;
+    if (typeof syncRoot === 'undefined') {
+      const mapping = _mappingForRecord(record);
+      if (!mapping) return false;
+      syncRoot = await resolveSyncRoot(mapping);
+    }
+    if (!syncRoot) return false;
+    const attachment = await Zotero.Items.getByLibraryAndKeyAsync(syncRoot.libraryID, record.zoteroAttachmentKey);
+    if (!attachment) return false;
+    return !_isLinkedFileAttachment(attachment);
+  } catch (_e) {
+    return false;
   }
 }
 
@@ -453,7 +628,7 @@ async function _reinstate(record, ctx) {
     store.update(record.localPath, {
       state: STATE.CLEAN,
       canonicalCollectionKey: record.canonicalCollectionKey ?? null,
-    });
+    }, _recordMappingId(record));
     const saveResult = await _saveWithFileRollback(store, record.localPath, snapshot, record);
     if (!saveResult.ok) return saveResult;
     return { ok: true };
@@ -475,7 +650,7 @@ async function _reinstate(record, ctx) {
     state: STATE.CLEAN,
     canonicalCollectionKey: record.canonicalCollectionKey ?? syncRoot.collection.key,
     collectionMembershipKeys: Array.from(memberships),
-  });
+  }, _recordMappingId(record));
   const saveResult = await _saveWithFileRollback(store, record.localPath, snapshot, record);
   if (!saveResult.ok) return saveResult;
   return { ok: true };
@@ -484,7 +659,7 @@ async function _reinstate(record, ctx) {
 async function _keepLocal(record, ctx) {
   const { store } = ctx;
   const snapshot = _snapshotFileRecord(record);
-  store.update(record.localPath, { state: STATE.USER_DETACHED });
+  store.update(record.localPath, { state: STATE.USER_DETACHED }, _recordMappingId(record));
   const saveResult = await _saveWithFileRollback(store, record.localPath, snapshot, record);
   if (!saveResult.ok) return saveResult;
   return { ok: true };
@@ -493,6 +668,19 @@ async function _keepLocal(record, ctx) {
 async function _trash(record, ctx) {
   const { store, watchRoot } = ctx;
   const absPath = _toAbs(watchRoot, record.localPath);
+  // FAIL-CLOSED: without an OS-trash API (every supported Zotero) the file is
+  // KEPT and the record left untouched — never a TypeError, never a delete.
+  if (!isOSTrashAvailable()) {
+    reportWarning({
+      category: WARNING_CATEGORY.IO_ERROR,
+      actionType: 'suppression-trash',
+      attachmentKey: record.zoteroAttachmentKey,
+      path: record.localPath,
+      reason: 'os-trash-unavailable',
+      message: `"${record.localPath}" was kept in the watch folder: ${OS_TRASH_UNAVAILABLE_MSG}`,
+    });
+    return { ok: false, reason: 'os-trash-unavailable', error: OS_TRASH_UNAVAILABLE_MSG };
+  }
   try {
     await _moveToOSTrash(absPath);
   } catch (e) {
@@ -522,40 +710,52 @@ async function _moveOutside(record, ctx) {
   if (!filename) return { ok: false, reason: 'invalid-record' };
   const dstAbs = PathUtils.join(targetDir, filename);
 
-  let movedReason = null;
+  // FAIL-CLOSED: refuse when anything already sits at the destination (or
+  // existence can't be determined) — the file stays in the watch folder and
+  // the user's existing file is never overwritten. (A same-named DIRECTORY
+  // would also make IOUtils.move nest the file inside it, ignoring
+  // noOverwrite.)
+  if (await IOUtils.exists(dstAbs).catch(() => true)) {
+    reportWarning({
+      category: WARNING_CATEGORY.IO_ERROR,
+      actionType: 'suppression-move-outside',
+      attachmentKey: record.zoteroAttachmentKey,
+      path: record.localPath,
+      reason: 'destination-exists',
+      message: `Not moved: "${dstAbs}" already exists (or could not be checked) — "${record.localPath}" kept in the watch folder`,
+    });
+    return { ok: false, reason: 'destination-exists', error: `"${dstAbs}" already exists (or could not be checked); nothing was moved` };
+  }
+
+  // No-clobber single-FILE move. IOUtils.move is fail-closed for ONE file:
+  // across volumes Gecko copies then removes, and a failed copy throws and
+  // KEEPS the source (at worst a partial copy is left at the destination —
+  // never removed here). Never hand IOUtils.move a DIRECTORY: see
+  // _renameDirNoCopy (ZW311-DS-02). No copy+remove fallback: the old
+  // fallback's overwriting copy + rollback remove(dstAbs) could destroy a file
+  // this call never created. On failure the source is kept, nothing removed.
   try {
     await IOUtils.move(srcAbs, dstAbs, { noOverwrite: true });
   } catch (moveErr) {
-    // Cross-FS fallback: copy + remove.
-    try {
-      await IOUtils.copy(srcAbs, dstAbs);
-      await IOUtils.remove(srcAbs);
-      movedReason = 'copy-fallback';
-    } catch (copyErr) {
-      try { await IOUtils.remove(dstAbs, { ignoreAbsent: true }); }
-      catch (_e) { /* best effort */ }
-      reportWarning({
-        category: WARNING_CATEGORY.IO_ERROR,
-        actionType: 'suppression-move-outside',
-        attachmentKey: record.zoteroAttachmentKey,
-        path: record.localPath,
-        reason: 'move-failed',
-        message: `Failed to move "${record.localPath}" outside watch folder: ${copyErr?.message ?? copyErr}`,
-      });
-      return { ok: false, reason: 'io-error', error: String(copyErr?.message ?? copyErr) };
-    }
+    reportWarning({
+      category: WARNING_CATEGORY.IO_ERROR,
+      actionType: 'suppression-move-outside',
+      attachmentKey: record.zoteroAttachmentKey,
+      path: record.localPath,
+      reason: 'move-failed',
+      message: `Failed to move "${record.localPath}" outside watch folder: ${moveErr?.message ?? moveErr}`,
+    });
+    return { ok: false, reason: 'io-error', error: String(moveErr?.message ?? moveErr) };
   }
   // FS mutation already happened; on save() failure we can only roll back
   // the tracking-store changes (the file is at the new location regardless).
-  const tombstoneResult = await _applyTombstoneRemove(store, record);
-  if (!tombstoneResult.ok) return tombstoneResult;
-  return movedReason ? { ok: true, reason: movedReason } : { ok: true };
+  return _applyTombstoneRemove(store, record);
 }
 
 // ─── Collection-record resolution handlers ─────────────────────────────────
 
 async function _reinstateCollection(record, ctx) {
-  const { store, syncRoot } = ctx;
+  const { store, syncRoot, mapping } = ctx;
   if (!record.zoteroCollectionKey) return { ok: false, reason: 'no-collection-key' };
 
   // If the old key still resolves to a live collection (e.g. the user
@@ -572,15 +772,25 @@ async function _reinstateCollection(record, ctx) {
   // a nested folder resolves/creates its parent-folder collection.
   let parentID; // undefined = top-level
   let parentKey = null;
+  let parentUnresolved = false;
   if (!syncRoot.isLibraryRoot) {
     parentID = syncRoot.collection.id;
     parentKey = syncRoot.collection.key;
   } else {
     const parentPath = _parentPath(record.localPath);
     if (parentPath) {
-      const parentColl = await relativePathToCollection(parentPath, { createIfMissing: true }).catch(() => null);
+      // Under the record's OWN target (ZW311-DS-04), not the legacy scalars.
+      const parentColl = await relativePathToCollection(parentPath, { createIfMissing: true }, mapping || undefined).catch(() => null);
       if (parentColl && parentColl.id) { parentID = parentColl.id; parentKey = parentColl.key; }
+      else parentUnresolved = true;
     }
+  }
+
+  // CP-AMB-01: a nested folder whose parent can't be resolved (e.g. its name
+  // matches several collections differing only in letter case) must not be
+  // re-created at the TOP level of the library — refuse, nothing created.
+  if (!live && parentUnresolved) {
+    return { ok: false, reason: 'parent-unresolved' };
   }
 
   let newKey = record.zoteroCollectionKey;
@@ -652,6 +862,19 @@ async function _keepLocalCollection(record, ctx) {
 async function _trashCollection(record, ctx) {
   const { store, watchRoot } = ctx;
   const absPath = _toAbs(watchRoot, record.localPath);
+  // FAIL-CLOSED: without an OS-trash API (every supported Zotero) the folder
+  // is KEPT and the records left untouched — never a TypeError, never a delete.
+  if (!isOSTrashAvailable()) {
+    reportWarning({
+      category: WARNING_CATEGORY.IO_ERROR,
+      actionType: 'suppression-trash-collection',
+      collectionKey: record.zoteroCollectionKey,
+      path: record.localPath,
+      reason: 'os-trash-unavailable',
+      message: `Folder "${record.localPath}" was kept in the watch folder: ${OS_TRASH_UNAVAILABLE_MSG}`,
+    });
+    return { ok: false, reason: 'os-trash-unavailable', error: OS_TRASH_UNAVAILABLE_MSG };
+  }
   try {
     await _moveToOSTrash(absPath);
   } catch (e) {
@@ -681,34 +904,51 @@ async function _moveOutsideCollection(record, ctx) {
   if (!folderName) return { ok: false, reason: 'invalid-record' };
   const dstAbs = PathUtils.join(targetDir, folderName);
 
-  let movedReason = null;
+  // FAIL-CLOSED: refuse when anything already sits at the destination (or
+  // existence can't be determined). renameTo does not refuse an existing
+  // destination by itself (rename(2) replaces an empty directory; Windows
+  // passes MOVEFILE_REPLACE_EXISTING), and the old fallback's rollback
+  // recursively removed dstAbs — i.e. the user's pre-existing folder.
+  if (await IOUtils.exists(dstAbs).catch(() => true)) {
+    reportWarning({
+      category: WARNING_CATEGORY.IO_ERROR,
+      actionType: 'suppression-move-outside-collection',
+      collectionKey: record.zoteroCollectionKey,
+      path: record.localPath,
+      reason: 'destination-exists',
+      message: `Not moved: "${dstAbs}" already exists (or could not be checked) — folder "${record.localPath}" kept in the watch folder`,
+    });
+    return { ok: false, reason: 'destination-exists', error: `"${dstAbs}" already exists (or could not be checked); nothing was moved` };
+  }
+
+  // ZW311-DS-02: ONE atomic rename — never IOUtils.move for a folder. Across
+  // volumes IOUtils.move copies the tree file by file, SKIPS every file it
+  // fails to copy (disk full, >4 GB on FAT32, unreadable…) while still
+  // reporting success, then deletes the whole source (Gecko MoveToNative →
+  // CopyDirectoryTo + Remove(true)). renameTo either moves the whole folder or
+  // throws and leaves it untouched; nothing is ever copied or removed here.
   try {
-    await IOUtils.move(srcAbs, dstAbs, { noOverwrite: true });
+    _renameDirNoCopy(srcAbs, dstAbs);
   } catch (moveErr) {
-    // Cross-FS fallback: recursive copy + recursive remove.
-    try {
-      await IOUtils.copy(srcAbs, dstAbs, { recursive: true });
-      await IOUtils.remove(srcAbs, { recursive: true });
-      movedReason = 'copy-fallback';
-    } catch (copyErr) {
-      try { await IOUtils.remove(dstAbs, { recursive: true, ignoreAbsent: true }); }
-      catch (_e) { /* best effort */ }
-      reportWarning({
-        category: WARNING_CATEGORY.IO_ERROR,
-        actionType: 'suppression-move-outside-collection',
-        collectionKey: record.zoteroCollectionKey,
-        path: record.localPath,
-        reason: 'move-failed',
-        message: `Failed to move folder "${record.localPath}" outside watch folder: ${copyErr?.message ?? copyErr}`,
-      });
-      return { ok: false, reason: 'io-error', error: String(copyErr?.message ?? copyErr) };
-    }
+    const crossVolume = _isRenameRefusedError(moveErr);
+    const message = crossVolume
+      ? _crossVolumeMsg(srcAbs, dstAbs, 'in the watch folder')
+      : `Failed to move folder "${record.localPath}" outside watch folder: ${moveErr?.message ?? moveErr}`;
+    reportWarning({
+      category: WARNING_CATEGORY.IO_ERROR,
+      actionType: 'suppression-move-outside-collection',
+      collectionKey: record.zoteroCollectionKey,
+      path: record.localPath,
+      reason: crossVolume ? 'cross-volume' : 'move-failed',
+      message,
+    });
+    return crossVolume
+      ? { ok: false, reason: 'cross-volume', error: message }
+      : { ok: false, reason: 'io-error', error: String(moveErr?.message ?? moveErr) };
   }
   // FS mutation already happened; on save() failure we can only roll
   // back the tracking-store changes — the folder is at the new location.
-  const removeResult = await _applyCollectionRemove(store, record);
-  if (!removeResult.ok) return removeResult;
-  return movedReason ? { ok: true, reason: movedReason } : { ok: true };
+  return _applyCollectionRemove(store, record);
 }
 
 // ─── Conflict resolution handlers ──────────────────────────────────────────
@@ -741,7 +981,7 @@ async function _restampBaseline(record, ctx) {
     return { ok: false, reason: 'hash-failed' };
   }
   const snapshot = _snapshotFileRecord(record);
-  store.update(record.localPath, { lastSyncedHash: newHash, state: STATE.CLEAN });
+  store.update(record.localPath, { lastSyncedHash: newHash, state: STATE.CLEAN }, _recordMappingId(record));
   const saveResult = await _saveWithFileRollback(store, record.localPath, snapshot, record);
   if (!saveResult.ok) return saveResult;
   return { ok: true };
@@ -759,6 +999,22 @@ async function _discardLocal(record, ctx) {
   }
   if (!attachment) return { ok: false, reason: 'attachment-missing' };
 
+  // ZW311-DS-01, before any file IO: a LINKED attachment's file IS the
+  // watch-folder file — there is no separate Zotero copy to restore from, and
+  // IOUtils.copy(p, p) truncates p to 0 bytes (Gecko opens the destination
+  // with O_TRUNC before reading the source; verified on Zotero 10.0.9).
+  if (_isLinkedFileAttachment(attachment)) {
+    reportWarning({
+      category: WARNING_CATEGORY.IO_ERROR,
+      actionType: 'conflict-discard-local',
+      attachmentKey: record.zoteroAttachmentKey,
+      path: record.localPath,
+      reason: 'linked-file',
+      message: `"${record.localPath}" was not changed: ${LINKED_FILE_DISCARD_MSG}`,
+    });
+    return { ok: false, reason: 'linked-file', error: LINKED_FILE_DISCARD_MSG };
+  }
+
   let sourcePath = null;
   try {
     sourcePath = await attachment.getFilePathAsync();
@@ -766,6 +1022,18 @@ async function _discardLocal(record, ctx) {
   if (!sourcePath) return { ok: false, reason: 'attachment-missing' };
 
   const dstAbs = _toAbs(watchRoot, record.localPath);
+  // ZW311-DS-01 defence in depth: never copy a file onto (an alias of) itself.
+  if (_mayBeSamePath(sourcePath, dstAbs)) {
+    reportWarning({
+      category: WARNING_CATEGORY.IO_ERROR,
+      actionType: 'conflict-discard-local',
+      attachmentKey: record.zoteroAttachmentKey,
+      path: record.localPath,
+      reason: 'same-file',
+      message: `"${record.localPath}" was not changed: ${SAME_FILE_DISCARD_MSG}`,
+    });
+    return { ok: false, reason: 'same-file', error: SAME_FILE_DISCARD_MSG };
+  }
   try {
     await IOUtils.copy(sourcePath, dstAbs);
   } catch (e) {
@@ -792,7 +1060,7 @@ async function _discardLocal(record, ctx) {
     return { ok: false, reason: 'hash-failed' };
   }
   const snapshot = _snapshotFileRecord(record);
-  store.update(record.localPath, { lastSyncedHash: newHash, state: STATE.CLEAN });
+  store.update(record.localPath, { lastSyncedHash: newHash, state: STATE.CLEAN }, _recordMappingId(record));
   const saveResult = await _saveWithFileRollback(store, record.localPath, snapshot, record);
   if (!saveResult.ok) return saveResult;
   return { ok: true };
@@ -801,13 +1069,173 @@ async function _discardLocal(record, ctx) {
 async function _pauseSyncFile(record, ctx) {
   const { store } = ctx;
   const snapshot = _snapshotFileRecord(record);
-  store.update(record.localPath, { state: STATE.USER_DETACHED });
+  store.update(record.localPath, { state: STATE.USER_DETACHED }, _recordMappingId(record));
   const saveResult = await _saveWithFileRollback(store, record.localPath, snapshot, record);
   if (!saveResult.ok) return saveResult;
   return { ok: true };
 }
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
+
+/**
+ * The tracking-store partition key of a record (`mappingId`, default
+ * 'legacy' exactly like trackingStore). Every store call on a record MUST
+ * pass it: two watch folders can track the same relative path, and the
+ * store's default key would silently hit the 'legacy' record instead.
+ */
+function _recordMappingId(record) {
+  return (record && typeof record.mappingId === 'string' && record.mappingId)
+    ? record.mappingId
+    : LEGACY_MAPPING_ID;
+}
+
+/**
+ * Resolve the watch-folder mapping a record belongs to (ZW311-DS-04), or
+ * `null` when it cannot be resolved — callers then refuse every disk / Zotero
+ * action with `no-watch-root` (fail-closed). Never throws.
+ *
+ * `getMappingById(id)` returns the ACTIVE mapping with that id. For the
+ * 'legacy' id it additionally synthesizes a context from the legacy scalar
+ * prefs when no such mapping is active. That synthesis is the runtime root
+ * only while the folder-list gate is OFF (single-root install: the
+ * synthesized legacy mapping is the one watched folder). With the gate ON it
+ * is stale — the `sourcePath` scalar is never written for added folders nor
+ * cleared when the folded folder is removed — so a 'legacy' record resolves
+ * only if 'legacy' is itself an active mapping (a folded install, or
+ * getActiveMappings' malformed-list fallback, which the scanner watches too).
+ * A non-legacy id that is not active (removed folder; gate OFF) → null.
+ *
+ * @param {{mappingId?: string}|string|undefined} recordOrId
+ * @returns {import('./mappings.mjs').MappingContext|null}
+ */
+function _mappingForRecord(recordOrId) {
+  const id = (typeof recordOrId === 'string' && recordOrId)
+    ? recordOrId
+    : _recordMappingId(recordOrId);
+  try {
+    const mapping = getMappingById(id);
+    if (!mapping) return null;
+    if (id === LEGACY_MAPPING_ID && isMultiMappingActive()
+        && !getActiveMappings().some((m) => m && m.id === LEGACY_MAPPING_ID)) {
+      return null;
+    }
+    return mapping;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function _noWatchRoot() {
+  return { ok: false, reason: 'no-watch-root', error: NO_WATCH_ROOT_MSG };
+}
+
+/**
+ * True when a Zotero attachment is (or may be) a LINKED file — Zotero stores
+ * only a path to it, so its file is the user's file on disk, not a copy in
+ * Zotero storage. Checks `isLinkedFileAttachment()` and `attachmentLinkMode`
+ * (`Zotero.Attachments.LINK_MODE_LINKED_FILE`, 2 in every Zotero). Any error
+ * → true (cannot rule it out → callers refuse).
+ */
+function _isLinkedFileAttachment(attachment) {
+  try {
+    if (typeof attachment.isLinkedFileAttachment === 'function'
+        && attachment.isLinkedFileAttachment()) {
+      return true;
+    }
+    const constant = typeof Zotero !== 'undefined' && Zotero.Attachments
+      && Zotero.Attachments.LINK_MODE_LINKED_FILE;
+    const linked = Number.isInteger(constant) ? constant : 2;
+    return Number(attachment.attachmentLinkMode) === linked;
+  } catch (_e) {
+    return true;
+  }
+}
+
+/**
+ * Refusal heuristic (ZW311-DS-01): true when two absolute paths MAY name the
+ * same file. Compares both the raw paths and their `PathUtils.normalize`d
+ * forms (Unix: realpath, so symlink aliases are caught; it throws for a
+ * missing path — then the raw path stands in), after unifying separators,
+ * trimming trailing separators, NFC-folding and case-folding (APFS/HFS+ and
+ * NTFS are case-insensitive by default). Only ever used to REFUSE, so a
+ * false positive is safe; an unexpected error → true.
+ */
+function _mayBeSamePath(a, b) {
+  const fold = (p) => {
+    let s = String(p).replace(/\\/g, '/');
+    while (s.length > 1 && s.endsWith('/')) s = s.slice(0, -1);
+    return s.normalize('NFC').toLowerCase();
+  };
+  const norm = (p) => {
+    try {
+      return (typeof PathUtils !== 'undefined' && typeof PathUtils.normalize === 'function')
+        ? PathUtils.normalize(p)
+        : p;
+    } catch (_e) {
+      return p;
+    }
+  };
+  try {
+    return fold(a) === fold(b) || fold(norm(a)) === fold(norm(b));
+  } catch (_e) {
+    return true;
+  }
+}
+
+/**
+ * Move a FOLDER with ONE atomic rename — never a copy (ZW311-DS-02).
+ *
+ * IOUtils.move must not be used for a directory: across volumes Gecko falls
+ * back to CopyDirectoryTo, which skips every entry it fails to copy and still
+ * returns success, and then Remove(true)s the source (nsLocalFileUnix
+ * MoveToNative) — silent, permanent data loss. `nsIFile.renameTo` is rename(2)
+ * / MoveFileExW without MOVEFILE_COPY_ALLOWED: it moves the whole tree in one
+ * step or throws — cross-volume as NS_ERROR_FILE_ACCESS_DENIED — leaving the
+ * source untouched. It does NOT refuse an existing destination by itself
+ * (rename(2) replaces an empty directory; Windows passes
+ * MOVEFILE_REPLACE_EXISTING), so callers MUST run the read-only existence
+ * pre-check first. Throws on any failure (including no XPCOM / no renameTo);
+ * never deletes, never copies.
+ *
+ * @param {string} srcAbs
+ * @param {string} dstAbs
+ */
+function _renameDirNoCopy(srcAbs, dstAbs) {
+  const parentAbs = PathUtils.parent(dstAbs);
+  const leafName = PathUtils.filename(dstAbs);
+  if (!parentAbs || !leafName || leafName === '.' || leafName === '..') {
+    throw new Error(`invalid destination "${dstAbs}"`);
+  }
+  const src = _localFile(srcAbs);
+  if (typeof src.renameTo !== 'function') throw new Error('nsIFile.renameTo is unavailable');
+  src.renameTo(_localFile(parentAbs), leafName);
+}
+
+function _localFile(absPath) {
+  const file = Components.classes['@mozilla.org/file/local;1']
+    .createInstance(Components.interfaces.nsIFile);
+  file.initWithPath(absPath);
+  return file;
+}
+
+/**
+ * Whether a renameTo failure is Gecko's refusal to rename across volumes
+ * (EXDEV / ERROR_NOT_SAME_DEVICE → NS_ERROR_FILE_ACCESS_DENIED; a permission
+ * refusal maps to the same code, so the message names both causes).
+ */
+function _isRenameRefusedError(e) {
+  if (!e) return false;
+  if (e.result === NS_ERROR_FILE_ACCESS_DENIED || e.name === 'NS_ERROR_FILE_ACCESS_DENIED') return true;
+  return /NS_ERROR_FILE_ACCESS_DENIED|2152857621|0x80520015|EXDEV|cross-device|NOT_SAME_DEVICE/i
+    .test(String(e.message ?? e));
+}
+
+function _crossVolumeMsg(srcAbs, dstAbs, keptWhere) {
+  return `Folder "${srcAbs}" was not moved: it is on a different drive than "${dstAbs}" `
+    + '(or the move was not permitted). Folders are only ever moved in one step within '
+    + `a drive, so nothing was copied or deleted — the folder was left where it is (${keptWhere}). `
+    + 'Move it by hand in Finder / File Explorer if you still want it there.';
+}
 
 function _toAbs(root, rel) {
   if (!rel) return root;
@@ -869,7 +1297,8 @@ function _snapshotCollectionRecord(record) {
  * has already been applied.
  */
 function _rollbackFileRecord(store, localPath, snapshot) {
-  const current = store.getByLocalPath(localPath);
+  const mappingId = _recordMappingId(snapshot);
+  const current = store.getByLocalPath(localPath, mappingId);
   if (!current) return;
   // Reset every field that was on the snapshot, including the membership array.
   Object.assign(current, snapshot, {
@@ -879,7 +1308,7 @@ function _rollbackFileRecord(store, localPath, snapshot) {
   });
   // Re-run the store's internal index rebuild without forcing a save —
   // calling update() does the rebuild for us.
-  store.update(localPath, {});
+  store.update(localPath, {}, mappingId);
 }
 
 /**
@@ -903,7 +1332,9 @@ function _rollbackCollectionRecord(store, snapshot, newKey) {
  * tracking-store changes — the file is already gone from disk.
  */
 async function _applyTombstoneRemove(store, record) {
+  const mappingId = _recordMappingId(record);
   const tombstone = createTombstoneRecord({
+    mappingId,
     objectType: 'file',
     localPath: record.localPath,
     canonicalLocalPath: record.canonicalLocalPath,
@@ -914,7 +1345,8 @@ async function _applyTombstoneRemove(store, record) {
   });
   const snapshot = _snapshotFileRecord(record);
   store.add(tombstone);
-  store.remove(record.localPath);
+  // Only THIS record's mapping (ZW311-DS-04): the default key is 'legacy'.
+  store.remove(record.localPath, mappingId);
   try {
     await store.save();
   } catch (saveErr) {
@@ -930,13 +1362,19 @@ async function _applyTombstoneRemove(store, record) {
  * the collection record, drop any FileRecords that lived under it, and
  * save. Same rollback semantics as `_applyTombstoneRemove` — the FS
  * mutation isn't reversible from here.
+ *
+ * Only FileRecords of the SAME watch folder (mappingId) are dropped
+ * (ZW311-DS-04): another watch folder can hold a same-named folder whose
+ * records share the relative-path prefix.
  */
 async function _applyCollectionRemove(store, record) {
   const collectionSnapshot = _snapshotCollectionRecord(record);
+  const mappingId = _recordMappingId(record);
   const childPrefix = record.localPath ? record.localPath + '/' : '';
   const removedChildren = [];
   const allFiles = store.getAllOfType('file');
   for (const f of allFiles) {
+    if (_recordMappingId(f) !== mappingId) continue;
     if (f.localPath === record.localPath
       || (childPrefix && f.localPath.startsWith(childPrefix))) {
       removedChildren.push(_snapshotFileRecord(f));
@@ -944,7 +1382,7 @@ async function _applyCollectionRemove(store, record) {
   }
   store.removeCollectionRecord(record.zoteroCollectionKey);
   for (const child of removedChildren) {
-    store.remove(child.localPath);
+    store.remove(child.localPath, _recordMappingId(child));
   }
   try {
     await store.save();
@@ -1014,14 +1452,35 @@ function _reportSaveFailure(err, record) {
 }
 
 /**
- * Move `absPath` to the OS trash via XPCOM nsIFile. Mirrors the pattern
- * used in watchFolderService._moveToOSTrash. Works for both files and
- * directories. Synchronous on the XPCOM side but wrapped in async to
- * keep the resolver's API uniform.
+ * Whether this platform exposes an OS-trash API (XPCOM `nsIFile.moveToTrash`).
+ * No supported Zotero does — the method is absent from Gecko 115 and 140
+ * (Zotero 7–10) — so the TRASH resolutions fail closed (file/folder KEPT)
+ * and the prefs pane does not offer them. Any error → false.
+ *
+ * @returns {boolean}
+ */
+export function isOSTrashAvailable() {
+  try {
+    if (typeof Components === 'undefined' || !Components.classes || !Components.interfaces) return false;
+    const file = Components.classes['@mozilla.org/file/local;1']
+      .createInstance(Components.interfaces.nsIFile);
+    return typeof file.moveToTrash === 'function';
+  } catch (_e) {
+    return false;
+  }
+}
+
+/**
+ * Move `absPath` to the OS trash via XPCOM nsIFile, where the platform has
+ * it (callers gate on `isOSTrashAvailable()`). Works for both files and
+ * directories. Throws — never deletes — when the API is missing or the
+ * trash call fails, so the caller keeps the file. Synchronous on the XPCOM
+ * side but wrapped in async to keep the resolver's API uniform.
  */
 async function _moveToOSTrash(absPath) {
   const file = Components.classes['@mozilla.org/file/local;1']
     .createInstance(Components.interfaces.nsIFile);
   file.initWithPath(absPath);
+  if (typeof file.moveToTrash !== 'function') throw new Error(OS_TRASH_UNAVAILABLE_MSG);
   file.moveToTrash();
 }

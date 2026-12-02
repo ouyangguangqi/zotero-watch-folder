@@ -20,6 +20,7 @@
  */
 
 import { getPref } from './utils.mjs';
+import { report as reportWarning, WARNING_CATEGORY } from './warningSink.mjs';
 
 /**
  * Thrown when the sync root preference points at a collection that no longer
@@ -405,12 +406,21 @@ export async function collectionKeyToRelativePathCached(collectionKey, libraryID
  * root** — segments are walked from sync root downward rather than from
  * library root downward.
  *
+ * Each segment matches a sibling collection by EXACT name. On macOS and
+ * Windows, whose default filesystems are case-insensitive, a segment with no
+ * exact match reuses a UNIQUE sibling whose name differs only in letter case
+ * (a folder "methods" there IS the collection "Methods"), and a segment that
+ * matches two or more such siblings returns `null` without creating anything
+ * — so a sibling differing only by letter case is never created there
+ * (ZW311-DS-05). Linux matches exactly, as before.
+ *
  * @param {string} relativePathStr - e.g. "Methods/Subtopic", or "" for the
  *   sync root itself.
  * @param {{createIfMissing?: boolean}} [opts]
  * @returns {Promise<object|null>} The Zotero.Collection, or `null` when the
- *   path doesn't exist and `createIfMissing` is false. The sync root itself
- *   is returned for an empty path.
+ *   path doesn't exist and `createIfMissing` is false (or a segment is
+ *   ambiguous by letter case, see above). The sync root itself is returned
+ *   for an empty path.
  * @throws {SyncRootMissingError} via `resolveSyncRoot`.
  */
 export async function relativePathToCollection(relativePathStr, { createIfMissing = false } = {}, ctx) {
@@ -436,9 +446,19 @@ export async function relativePathToCollection(relativePathStr, { createIfMissin
         // Filter specials at EVERY depth (defense-in-depth, symmetric with the
         // top-level filter and baseline._enumerateFrom) — isSpecialCollection is
         // the sole scope boundary, so never let a virtual row become a folder.
-        : (Zotero.Collections.getByParent(parent.id, libraryID) || []).filter(c => !isSpecialCollection(c));
-      const found = siblings.find(c => c.name === name);
+        // DIRECT children only: Zotero's signature is
+        // getByParent(parentCollectionID, recursive, includeTrashed), so a truthy
+        // 2nd arg (the libraryID this used to pass) returns EVERY descendant,
+        // name-sorted depth-first, and a same-named grandchild under an
+        // earlier-sorting sibling would win the name match below.
+        : (Zotero.Collections.getByParent(parent.id) || []).filter(c => !isSpecialCollection(c));
+      const { found, ambiguous } = _matchSiblingByName(siblings, name);
       if (found) { parent = found; continue; }
+      if (ambiguous) {
+        Zotero.debug(`[WatchFolder] canonicalPath(library): "${name}" matches several ${parent ? 'subcollections' : 'top-level collections'} that differ only in letter case — not picking or creating one`);
+        _reportAmbiguousName(name, parent, libraryID);
+        return null;
+      }
       if (!createIfMissing) return null;
       const created = new Zotero.Collection();
       created.libraryID = libraryID;
@@ -476,11 +496,18 @@ export async function relativePathToCollection(relativePathStr, { createIfMissin
   let parent = syncRoot.collection;
 
   for (const name of segments) {
-    const children = Zotero.Collections.getByParent(parent.id, libraryID) || [];
-    const found = children.find(c => c.name === name);
+    // DIRECT children only — the 2nd getByParent arg is `recursive`, not a
+    // libraryID (see the library-mode branch above).
+    const children = Zotero.Collections.getByParent(parent.id) || [];
+    const { found, ambiguous } = _matchSiblingByName(children, name);
     if (found) {
       parent = found;
       continue;
+    }
+    if (ambiguous) {
+      Zotero.debug(`[WatchFolder] canonicalPath: "${name}" matches several subcollections of ${parent.name} that differ only in letter case — not picking or creating one`);
+      _reportAmbiguousName(name, parent, libraryID);
+      return null;
     }
     if (!createIfMissing) return null;
     const created = new Zotero.Collection();
@@ -494,54 +521,120 @@ export async function relativePathToCollection(relativePathStr, { createIfMissin
   return parent;
 }
 
+/** Ambiguous names already surfaced this session (one warning each, not one per scan). */
+const _reportedAmbiguousNames = new Set();
+
 /**
- * Detect Zotero's virtual collections (Duplicates, Unfiled Items, Trash,
- * My Publications, Saved Searches). These must never be treated as ordinary
- * subcollections per spec Rule 4 lines 187-196.
+ * Make a letter-case-ambiguous folder name VISIBLE (CP-AMB-01): resolution
+ * returns null for it, so its files would otherwise be skipped silently.
+ * @param {string} name
+ * @param {object|null} parent - parent collection, or null at the library top level
+ * @param {number} libraryID
+ */
+function _reportAmbiguousName(name, parent, libraryID) {
+  const key = `${libraryID}|${parent?.key ?? ''}|${String(name).normalize().toLowerCase()}`;
+  if (_reportedAmbiguousNames.has(key)) return;
+  _reportedAmbiguousNames.add(key);
+  try {
+    reportWarning({
+      category: WARNING_CATEGORY.UNKNOWN_TARGET,
+      reason: 'ambiguous-name',
+      path: name,
+      message: `Folder "${name}" matches several collections${parent?.name ? ` in "${parent.name}"` : ''} whose names differ only in letter case, so its files are not imported. Rename one of those collections.`,
+    });
+  } catch (_e) { /* warnings are best-effort */ }
+}
+
+/**
+ * True on platforms whose default filesystem is case-insensitive (macOS APFS,
+ * Windows NTFS), where two folder names differing only in letter case are one
+ * folder.
+ */
+function _isCaseInsensitivePlatform() {
+  try { return !!(Zotero.isMac || Zotero.isWin); } catch (_e) { return false; }
+}
+
+/**
+ * Pick the sibling collection a path segment names (see
+ * {@link relativePathToCollection}): an exact name match always wins; on a
+ * case-insensitive platform, a unique letter-case-only match is reused and
+ * several are `ambiguous`; otherwise nothing is found.
  *
- * Zotero 7+ exposes `treeViewID` on the collection-tree row but **not** on a
- * `Zotero.Collection` instance — real collections have IDs like `"C123"` and
- * virtual ones like `"D"` (duplicates), `"U"` (unfiled), `"T"` (trash),
- * `"P"` (publications), `"S<id>"` (saved searches). When called with a
- * real Zotero.Collection instance, this should always return false because
- * the virtual collections never appear in `Zotero.Collections.getByLibrary`
- * / `getByParent` results — they're a UI-only concept on the tree.
+ * @param {object[]} siblings
+ * @param {string} name
+ * @returns {{found: object|null, ambiguous: boolean}}
+ */
+function _matchSiblingByName(siblings, name) {
+  // Compare in Zotero's own canonical form: DataObject._set('name') stores
+  // every collection name as value.trim().normalize() (NFC), while Finder
+  // writes folder names decomposed (NFD) and Gecko returns them verbatim — a
+  // raw compare never matches "Études"/"がっこう" made in Finder, and every
+  // import then created yet another identical collection.
+  const key = String(name).trim().normalize();
+  const canon = (c) => (typeof c.name === 'string' ? c.name.normalize() : null);
+  const exact = siblings.find(c => canon(c) === key);
+  if (exact) return { found: exact, ambiguous: false };
+  if (!_isCaseInsensitivePlatform()) return { found: null, ambiguous: false };
+  const folded = key.toLowerCase();
+  const variants = siblings.filter(c => canon(c) !== null && canon(c).toLowerCase() === folded);
+  if (variants.length === 1) return { found: variants[0], ambiguous: false };
+  return { found: null, ambiguous: variants.length > 1 };
+}
+
+/**
+ * Detect objects that are NOT real Zotero collections: the virtual views
+ * (Duplicates, Unfiled Items, Recently Read, Retracted Items, My Publications,
+ * Trash), saved searches, libraries/groups/feeds. These must never be treated
+ * as ordinary subcollections per spec Rule 4 lines 187-196.
  *
- * This helper exists as a defensive filter for code paths that build the
- * setup wizard's collection picker (which DOES enumerate tree rows including
- * virtual ones) and for any future code that walks collection-like objects
- * without knowing their origin.
+ * A real `Zotero.Collection` DOES carry `treeViewID`: its prototype getter
+ * returns `"C" + this.id` (xpcom/data/collection.js). Other data objects differ
+ * (`Zotero.Search` "S<id>"; `Zotero.Library`, incl. groups and feeds,
+ * "L<libraryID>"; `Zotero.Item` its bare numeric id), and collection-tree rows
+ * (xpcom/collectionTreeRow.js) build letter-prefixed ids: "C<id>" for a
+ * collection row; L, S, D, U, Y (Recently Read), R (Retracted Items), P, T,
+ * F1 (Feeds container), HG (group-libraries header) or a fallback "I<n>" for
+ * every other row.
+ *
+ * Every current caller passes an object obtained from the data-layer
+ * `Zotero.Collections` APIs (`get` / `getByLibrary` / `getByParent` /
+ * `getByLibraryAndKeyAsync`), which return real collections only and never
+ * virtual views — so for those inputs this returns false. It is DEFENSE IN
+ * DEPTH, kept on every enumeration path for code that might one day hand it
+ * an object of unknown origin.
+ * Limits: the tree-id check reads `treeViewID` only. A CollectionTreeRow
+ * exposes its id via `id`, and bare row refs (e.g. Recently Read's
+ * `{libraryID, name}`) carry no treeViewID, so neither is recognized. Never
+ * pass rows or row refs in: keep only rows where `row.isCollection()` (as
+ * Zotero's own getSelectedCollections does) and pass `row.ref`. A trashed
+ * collection is still a real "C<id>" collection; check `.deleted` separately.
  *
  * @param {object} collection
- * @returns {boolean}
+ * @returns {boolean} `true` = never a folder / sync target. `null`/`undefined`
+ *   → false (callers null-guard separately).
  */
 export function isSpecialCollection(collection) {
   if (!collection) return false;
-  // treeViewID is the only reliable virtual marker exposed by Zotero 7+;
-  // ordinary Zotero.Collection objects don't carry it.
-  //
-  // SOLE-BOUNDARY hardening (v2.7): under library scope this filter is the only
-  // thing keeping a virtual view from being mirrored/deleted as if it were a
-  // real folder, so it must be airtight. Zotero forms a tree-view id as a
-  // LETTER + id (real collections are "C<id>"; the virtual roots are
-  // "D<lib>"/"U<lib>"/"T<lib>"/"P<lib>", saved searches "S<id>", feeds
-  // "F<id>", library rows "L<id>"). Match by PREFIX, not exact string — the
-  // old `=== 'T'` exact check missed the real-world "T1" form.
+  // PREFIX ALLOWLIST (v3.1.1). A non-empty string treeViewID is special unless
+  // its first character is 'C', so EVERY non-'C' tree id counts as virtual —
+  // the Y, R, HG and I<n> ids that the old 'DUTPSFL' denylist let through as
+  // "real", and any marker a later Zotero adds. Deliberately the LETTER only,
+  // not an exact /^C\d+$/ shape: if Zotero ever changed the id SUFFIX format,
+  // an exact match would flip every real collection to special
+  // (relativePathToCollection would then create duplicate collections and
+  // chooseCanonicalCollection would skip every real membership). A
+  // missing/null/numeric treeViewID (plain objects; a Zotero.Item's is its
+  // numeric id) falls through to the checks below, as before.
   const tvid = collection.treeViewID;
-  if (typeof tvid === 'string' && tvid.length > 0) {
-    const marker = tvid[0];
-    // D Duplicates, U Unfiled, T Trash/Bin, P My Publications, S saved search,
-    // F feed, L library root. Anything not 'C' (a real collection) that carries
-    // a known virtual marker is special.
-    if ('DUTPSFL'.includes(marker)) return true;
-  }
-  // Some Zotero builds expose explicit boolean markers
+  if (typeof tvid === 'string' && tvid.length > 0 && tvid[0] !== 'C') return true;
+  // Explicit boolean marker (no Zotero 10 object sets it; test fixtures do).
   if (collection.isVirtual === true) return true;
-  // My Publications library is exposed via `Zotero.Libraries.publicationsLibraryID`;
-  // a collection living there is the My Publications virtual view, not a real
-  // collection. (Items flagged "in My Publications" still live in the user
-  // library and sync via their normal collection / Unfiled location — writable,
-  // never blocked; this only prevents a DUPLICATE "My Publications" folder.)
+  // Legacy My Publications guard, kept unchanged. Zotero 10 does not define
+  // `Zotero.Libraries.publicationsLibraryID` (My Publications is a per-item flag
+  // in the user library), so this branch is inert there; the My Publications
+  // row ref ('P<libraryID>') is caught by the prefix check above. (Items flagged
+  // "in My Publications" sync via their normal collection / Unfiled location —
+  // writable, never blocked; this only prevents a DUPLICATE folder.)
   try {
     const pubLib = Zotero.Libraries?.publicationsLibraryID;
     if (pubLib && collection.libraryID === pubLib) return true;

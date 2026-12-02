@@ -291,6 +291,23 @@
         </hbox>
       </vbox>
 
+      <!-- Notice + switch row, shown only when diskDeleteOnTrash holds the
+           retired 'os_trash' value (older build / about:config). No supported
+           Zotero has an OS-trash API, so the plugin treats it as 'ask' (and
+           keeps the file when it cannot ask); the card grid no longer offers it. -->
+      <vbox id="watch-folder-deletion-os-trash-warn" hidden="true"
+            style="margin: 0 0 10px 0; padding: 8px 11px;
+                   background: rgba(154,103,0,0.18); border-radius: 5px;">
+        <html:p data-l10n-id="watch-folder-pref-deletion-os-trash-warn"
+                style="margin: 0 0 6px 0; font-size: 0.95em; font-weight: 600;
+                       line-height: 1.45;"/>
+        <hbox>
+          <button id="watch-folder-deletion-os-trash-revert-btn"
+                  data-l10n-id="watch-folder-pref-deletion-revert"
+                  oncommand="WatchFolderPrefs.changeDiskDeleteOnTrash('plugin_trash')"/>
+        </hbox>
+      </vbox>
+
       <radiogroup id="watch-folder-deletion-radio">
         <vbox class="wf-opt" id="wf-deletion-opt-ask" onclick="WatchFolderPrefs.changeDiskDeleteOnTrash('ask')">
           <hbox align="center">
@@ -306,13 +323,6 @@
             <html:span class="wf-opt-current" data-l10n-id="watch-folder-pref-current-badge"/>
           </hbox>
           <html:p data-l10n-id="watch-folder-pref-deletion-plugin-trash-desc" class="wf-opt-desc"/>
-        </vbox>
-        <vbox class="wf-opt" id="wf-deletion-opt-os_trash" onclick="WatchFolderPrefs.changeDiskDeleteOnTrash('os_trash')">
-          <hbox align="center">
-            <radio value="os_trash" data-l10n-id="watch-folder-pref-deletion-os-trash-label"/>
-            <html:span class="wf-opt-current" data-l10n-id="watch-folder-pref-current-badge"/>
-          </hbox>
-          <html:p data-l10n-id="watch-folder-pref-deletion-os-trash-desc" class="wf-opt-desc"/>
         </vbox>
         <vbox class="wf-opt" id="wf-deletion-opt-never" onclick="WatchFolderPrefs.changeDiskDeleteOnTrash('never')">
           <hbox align="center">

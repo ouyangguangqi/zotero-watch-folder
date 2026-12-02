@@ -15,6 +15,7 @@
  *   UT-093: restore matrix RST.2 / RST.4 (parent-restore expansion)
  *   UT-094: bulk-delete guard for _handleZoteroTrash + _handleExternalDeletions
  *   UT-095: RST.5 re-attach under living parent
+ *   UT-097: _moveToOSTrash fail-closed (throws, never IOUtils.remove)
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -2042,7 +2043,8 @@ describe('UT-091: _moveToPluginTrash', () => {
     );
     expect(globalThis.IOUtils.move).toHaveBeenCalledWith(
       '/watch/Methods/paper.pdf',
-      '/watch/.zotero-watch-trash/Methods/paper.pdf'
+      '/watch/.zotero-watch-trash/Methods/paper.pdf',
+      { noOverwrite: true }
     );
   });
 
@@ -2072,30 +2074,47 @@ describe('UT-091: _moveToPluginTrash', () => {
     expect(globalThis.IOUtils.move).not.toHaveBeenCalled();
   });
 
-  it('falls back to copy+remove when IOUtils.move throws (cross-FS)', async () => {
-    globalThis.IOUtils.move = vi.fn(async () => { throw new Error('EXDEV'); });
-
-    const trashPath = await service._moveToPluginTrash('/watch/paper.pdf');
-
-    expect(trashPath).toBe('.zotero-watch-trash/paper.pdf');
-    expect(globalThis.IOUtils.copy).toHaveBeenCalledWith(
-      '/watch/paper.pdf',
-      '/watch/.zotero-watch-trash/paper.pdf'
-    );
-    expect(globalThis.IOUtils.remove).toHaveBeenCalledWith('/watch/paper.pdf');
-  });
-
-  it('returns null and cleans partial destination when both move and copy fail', async () => {
-    globalThis.IOUtils.move = vi.fn(async () => { throw new Error('EXDEV'); });
-    globalThis.IOUtils.copy = vi.fn(async () => { throw new Error('ENOSPC'); });
+  // FAIL-CLOSED (3.1.1): no plugin-level copy+remove fallback. IOUtils.move
+  // already handles cross-filesystem moves itself; the old fallback's
+  // overwriting copy + rollback remove could destroy an earlier trashed copy.
+  it('move failure → null; no copy+remove fallback, nothing removed (file kept)', async () => {
+    globalThis.IOUtils.move = vi.fn(async () => { throw new Error('EACCES'); });
 
     const trashPath = await service._moveToPluginTrash('/watch/paper.pdf');
 
     expect(trashPath).toBeNull();
-    expect(globalThis.IOUtils.remove).toHaveBeenCalledWith(
-      '/watch/.zotero-watch-trash/paper.pdf',
-      { ignoreAbsent: true }
+    expect(globalThis.IOUtils.move).toHaveBeenCalledWith(
+      '/watch/paper.pdf', '/watch/.zotero-watch-trash/paper.pdf', { noOverwrite: true }
     );
+    expect(globalThis.IOUtils.copy).not.toHaveBeenCalled();
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();
+  });
+
+  it('suffixed trash target also occupied → refuses (null) without moving or removing anything', async () => {
+    // Every candidate path already exists (e.g. an earlier trashed copy).
+    globalThis.IOUtils.exists = vi.fn(async () => true);
+
+    const trashPath = await service._moveToPluginTrash('/watch/paper.pdf');
+
+    expect(trashPath).toBeNull();
+    expect(globalThis.IOUtils.move).not.toHaveBeenCalled();
+    expect(globalThis.IOUtils.copy).not.toHaveBeenCalled();
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();
+  });
+
+  it('an exists() error counts as occupied: never moves onto the unchecked path', async () => {
+    // The plain target cannot be checked; the suffixed one is provably free.
+    globalThis.IOUtils.exists = vi.fn(async (p) => {
+      if (p === '/watch/.zotero-watch-trash/paper.pdf') throw new Error('EIO');
+      return false;
+    });
+
+    const trashPath = await service._moveToPluginTrash('/watch/paper.pdf');
+
+    expect(trashPath).toMatch(/^\.zotero-watch-trash\/paper\.\d+\.pdf$/);
+    expect(globalThis.IOUtils.move).toHaveBeenCalledTimes(1);
+    expect(globalThis.IOUtils.move.mock.calls[0][1]).not.toBe('/watch/.zotero-watch-trash/paper.pdf');
+    expect(globalThis.IOUtils.move.mock.calls[0][2]).toEqual({ noOverwrite: true });
   });
 });
 
@@ -2182,18 +2201,116 @@ describe('UT-091: _handleZoteroTrash plugin_trash action + tombstone', () => {
     expect(store.remove).toHaveBeenCalledWith('A.pdf');
   });
 
-  it('falls back to OS trash when plugin_trash returns null', async () => {
+  // WF10-UI-01 / IM-1 (3.1.1): a failed plugin-trash move must KEEP the file.
+  // The old fallback went to _moveToOSTrash, which on every supported Gecko
+  // (no nsIFile.moveToTrash) silently ran IOUtils.remove — a permanent delete
+  // — and then wrote a tombstone as if the file were recoverable.
+  it('plugin_trash failure KEEPS the file: no OS-trash fallback, no remove, no tombstone, suppressed', async () => {
     service._moveToPluginTrash = vi.fn(async () => null);
+    const warningSinkMod = await import('../../content/warningSink.mjs');
+    const reportSpy = vi.spyOn(warningSinkMod, 'report');
     store._records.push(
       { type: 'file', localPath: 'A.pdf', canonicalLocalPath: 'A.pdf', zoteroAttachmentKey: 'ATT001', state: 'clean', lastSyncedHash: 'H1' },
     );
 
     await service._handleZoteroTrash([42]);
 
-    expect(service._moveToOSTrash).toHaveBeenCalledWith('/watch/A.pdf');
-    // OS trash path emits a tombstone with trashPath=null (unreachable for restore).
-    expect(tombstones).toHaveLength(1);
-    expect(tombstones[0].trashPath).toBeNull();
+    expect(service._moveToPluginTrash).toHaveBeenCalledWith('/watch/A.pdf');
+    expect(service._moveToOSTrash).not.toHaveBeenCalled();
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();
+    expect(tombstones).toHaveLength(0);
+    expect(store.update).toHaveBeenCalledWith('A.pdf', { state: 'out-of-scope-suppressed' });
+    expect(store.remove).not.toHaveBeenCalledWith('A.pdf');
+    expect(reportSpy).toHaveBeenCalledWith(expect.objectContaining({
+      actionType: 'zotero-trash',
+      attachmentKey: 'ATT001',
+      reason: 'kept-local',
+      message: expect.stringContaining('could not be moved to the plugin trash'),
+    }));
+  });
+
+  it('end-to-end (real helpers, Gecko 140 nsIFile without moveToTrash): a failing plugin-trash move never deletes', async () => {
+    // Use the REAL _moveToPluginTrash / _moveToOSTrash (drop the instance stubs).
+    delete service._moveToPluginTrash;
+    delete service._moveToOSTrash;
+    const savedComponents = globalThis.Components;
+    globalThis.Components = {
+      classes: { '@mozilla.org/file/local;1': { createInstance: vi.fn(() => ({ initWithPath: vi.fn() })) } },
+      interfaces: { nsIFile: {} },
+    };
+    try {
+      // Canonical exists; nothing exists inside the plugin trash yet.
+      globalThis.IOUtils.exists = vi.fn(async (p) => !p.includes('.zotero-watch-trash'));
+      globalThis.IOUtils.makeDirectory = vi.fn(async () => {});
+      globalThis.IOUtils.move = vi.fn(async () => { throw new Error('EACCES'); });
+      globalThis.IOUtils.copy = vi.fn(async () => {});
+      store._records.push(
+        { type: 'file', localPath: 'A.pdf', canonicalLocalPath: 'A.pdf', zoteroAttachmentKey: 'ATT001', state: 'clean', lastSyncedHash: 'H1' },
+      );
+
+      await service._handleZoteroTrash([42]);
+
+      expect(globalThis.IOUtils.move).toHaveBeenCalledTimes(1);   // the one no-clobber attempt
+      expect(globalThis.IOUtils.copy).not.toHaveBeenCalled();
+      expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();   // never a permanent delete
+      expect(tombstones).toHaveLength(0);
+      expect(store.update).toHaveBeenCalledWith('A.pdf', { state: 'out-of-scope-suppressed' });
+      expect(store.remove).not.toHaveBeenCalledWith('A.pdf');
+    } finally {
+      globalThis.Components = savedComponents;
+    }
+  });
+
+  // A persisted 'os_trash' (old build / about:config) is retired: it behaves
+  // exactly like 'ask' — prompt, and with no UI the prompt KEEPS the file.
+  it('stale diskDeleteOnTrash=os_trash with no UI → keep: no trash/remove, no tombstone, suppressed', async () => {
+    utils.getPref.mockImplementation((k) => {
+      if (k === 'mode') return 'mode3';
+      if (k === 'sourcePath') return '/watch';
+      if (k === 'diskDeleteOnTrash') return 'os_trash';
+      return undefined;
+    });
+    service._pickWindow = vi.fn(() => null); // headless → _promptDiskDelete returns 'never'
+    store._records.push(
+      { type: 'file', localPath: 'A.pdf', canonicalLocalPath: 'A.pdf', zoteroAttachmentKey: 'ATT001', state: 'clean', lastSyncedHash: 'H1' },
+    );
+
+    await service._handleZoteroTrash([42]);
+
+    expect(service._pickWindow).toHaveBeenCalled(); // it went through the 'ask' prompt path
+    expect(service._moveToOSTrash).not.toHaveBeenCalled();
+    expect(service._moveToPluginTrash).not.toHaveBeenCalled();
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();
+    expect(tombstones).toHaveLength(0);
+    expect(store.update).toHaveBeenCalledWith('A.pdf', { state: 'out-of-scope-suppressed' });
+    expect(store.remove).not.toHaveBeenCalledWith('A.pdf');
+  });
+
+  it('stale diskDeleteOnTrash=os_trash with UI → prompts like "ask" and acts only on the choice', async () => {
+    utils.getPref.mockImplementation((k) => {
+      if (k === 'mode') return 'mode3';
+      if (k === 'sourcePath') return '/watch';
+      if (k === 'diskDeleteOnTrash') return 'os_trash';
+      return undefined;
+    });
+    service._pickWindow = vi.fn(() => ({}));
+    const savedConfirmEx = globalThis.Services.prompt.confirmEx;
+    globalThis.Services.prompt.confirmEx = vi.fn(() => 0); // "Move to plugin trash"
+    store._records.push(
+      { type: 'file', localPath: 'A.pdf', canonicalLocalPath: 'A.pdf', zoteroAttachmentKey: 'ATT001', state: 'clean', lastSyncedHash: 'H1' },
+    );
+
+    try {
+      await service._handleZoteroTrash([42]);
+
+      expect(globalThis.Services.prompt.confirmEx).toHaveBeenCalledTimes(1);
+      expect(service._moveToOSTrash).not.toHaveBeenCalled();
+      expect(service._moveToPluginTrash).toHaveBeenCalledWith('/watch/A.pdf');
+      expect(tombstones).toHaveLength(1);
+      expect(tombstones[0].trashPath).toBe('.zotero-watch-trash/A.pdf');
+    } finally {
+      globalThis.Services.prompt.confirmEx = savedConfirmEx;
+    }
   });
 
   it('does NOT emit a tombstone for action=never (file kept on disk)', async () => {
@@ -2230,6 +2347,64 @@ describe('UT-091: _handleZoteroTrash plugin_trash action + tombstone', () => {
 
     expect(tombstones).toHaveLength(0);
     expect(globalThis.IOUtils.remove).toHaveBeenCalledWith('/watch/A.pdf');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// UT-097 (3.1.1, WF10-UI-01 / IM-1): _moveToOSTrash is FAIL-CLOSED.
+// Gecko 115/140 (Zotero 7–10) has no nsIFile.moveToTrash; the helper used to
+// fall back to a silent IOUtils.remove. It must now throw (file kept) and
+// never call IOUtils.remove.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('UT-097: _moveToOSTrash never permanently deletes', () => {
+  let service;
+  let savedComponents;
+
+  function setNsIFile(file) {
+    globalThis.Components = {
+      classes: { '@mozilla.org/file/local;1': { createInstance: vi.fn(() => file) } },
+      interfaces: { nsIFile: {} },
+    };
+  }
+
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    savedComponents = globalThis.Components;
+    const watchFolderMod = await import('../../content/watchFolder.mjs');
+    service = new watchFolderMod.WatchFolderService();
+    globalThis.IOUtils.remove = vi.fn(async () => {});
+  });
+
+  afterEach(() => {
+    globalThis.Components = savedComponents;
+  });
+
+  it('throws when nsIFile has no moveToTrash (Gecko 140) and never calls IOUtils.remove', async () => {
+    setNsIFile({ initWithPath: vi.fn() });
+    await expect(service._moveToOSTrash('/watch/a.pdf')).rejects.toThrow(/not available/);
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();
+  });
+
+  it('throws when XPCOM Components is unavailable and never calls IOUtils.remove', async () => {
+    globalThis.Components = undefined;
+    await expect(service._moveToOSTrash('/watch/a.pdf')).rejects.toThrow(/not available/);
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();
+  });
+
+  it('propagates a moveToTrash failure instead of falling back to a delete', async () => {
+    setNsIFile({ initWithPath: vi.fn(), moveToTrash: vi.fn(() => { throw new Error('EPERM'); }) });
+    await expect(service._moveToOSTrash('/watch/a.pdf')).rejects.toThrow('EPERM');
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();
+  });
+
+  it('uses moveToTrash when a platform provides it (feature-detected), still without IOUtils.remove', async () => {
+    const file = { initWithPath: vi.fn(), moveToTrash: vi.fn() };
+    setNsIFile(file);
+    await expect(service._moveToOSTrash('/watch/a.pdf')).resolves.toBeUndefined();
+    expect(file.initWithPath).toHaveBeenCalledWith('/watch/a.pdf');
+    expect(file.moveToTrash).toHaveBeenCalledTimes(1);
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();
   });
 });
 
@@ -2298,7 +2473,8 @@ describe('UT-092: _handleZoteroRestore — RST.1 + RST.6', () => {
 
     expect(globalThis.IOUtils.move).toHaveBeenCalledWith(
       '/watch/.zotero-watch-trash/Methods/paper.pdf',
-      '/watch/Methods/paper.pdf'
+      '/watch/Methods/paper.pdf',
+      { noOverwrite: true }
     );
     expect(store.add).toHaveBeenCalledWith(expect.objectContaining({
       type: 'file', localPath: 'Methods/paper.pdf',
@@ -2378,6 +2554,68 @@ describe('UT-092: _handleZoteroRestore — RST.1 + RST.6', () => {
 
     expect(globalThis.IOUtils.move).not.toHaveBeenCalled();
     expect(store.removeTombstoneByAttachmentKey).toHaveBeenCalledWith('ATT001');
+  });
+
+  // ── 3.1.1 fail-closed restore: no copy+remove fallback, never clobber ──
+
+  function pushPaperTombstone() {
+    store._tombstones.push({
+      type: 'tombstone', objectType: 'file',
+      localPath: 'paper.pdf', canonicalLocalPath: 'paper.pdf',
+      zoteroAttachmentKey: 'ATT001', deletedFrom: 'zotero',
+      trashPath: '.zotero-watch-trash/paper.pdf', state: 'recoverable',
+    });
+  }
+
+  it('move failure → file left in plugin trash: no copy/remove, tombstone kept, warning', async () => {
+    pushPaperTombstone();
+    globalThis.IOUtils.exists = vi.fn(async (p) => p === '/watch/.zotero-watch-trash/paper.pdf');
+    globalThis.IOUtils.move = vi.fn(async () => { throw new Error('EACCES'); });
+    const warningSinkMod = await import('../../content/warningSink.mjs');
+    const reportSpy = vi.spyOn(warningSinkMod, 'report');
+
+    await service._handleZoteroRestore([42]);
+
+    expect(globalThis.IOUtils.move).toHaveBeenCalledWith(
+      '/watch/.zotero-watch-trash/paper.pdf', '/watch/paper.pdf', { noOverwrite: true }
+    );
+    expect(globalThis.IOUtils.copy).not.toHaveBeenCalled();
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled(); // never removes dst (or src)
+    expect(store.add).not.toHaveBeenCalled();
+    expect(store.removeTombstoneByAttachmentKey).not.toHaveBeenCalled();
+    expect(store._tombstones).toHaveLength(1);
+    expect(reportSpy).toHaveBeenCalledWith(expect.objectContaining({
+      actionType: 'zotero-restore', attachmentKey: 'ATT001', reason: 'move-failed',
+    }));
+  });
+
+  it('original AND suffixed destinations occupied → refuses: nothing moved/removed, tombstone kept', async () => {
+    pushPaperTombstone();
+    globalThis.IOUtils.exists = vi.fn(async () => true); // every candidate path exists
+
+    await service._handleZoteroRestore([42]);
+
+    expect(globalThis.IOUtils.move).not.toHaveBeenCalled();
+    expect(globalThis.IOUtils.copy).not.toHaveBeenCalled();
+    expect(globalThis.IOUtils.remove).not.toHaveBeenCalled();
+    expect(store.add).not.toHaveBeenCalled();
+    expect(store._tombstones).toHaveLength(1);
+  });
+
+  it('an exists() error on the destination counts as occupied: restores under a suffixed name, never onto it', async () => {
+    pushPaperTombstone();
+    globalThis.IOUtils.exists = vi.fn(async (p) => {
+      if (p === '/watch/paper.pdf') throw new Error('EIO');
+      return p === '/watch/.zotero-watch-trash/paper.pdf';
+    });
+
+    await service._handleZoteroRestore([42]);
+
+    expect(globalThis.IOUtils.move).toHaveBeenCalledTimes(1);
+    const [src, dst, opts] = globalThis.IOUtils.move.mock.calls[0];
+    expect(src).toBe('/watch/.zotero-watch-trash/paper.pdf');
+    expect(dst).toMatch(/^\/watch\/paper\.restored\.\d+\.pdf$/);
+    expect(opts).toEqual({ noOverwrite: true });
   });
 });
 

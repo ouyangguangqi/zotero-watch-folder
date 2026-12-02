@@ -6,7 +6,7 @@
  *   UT-402 canSafelyMove (clean / drifted / missing / no baseline)
  *   UT-403 createFolder (mkdir + tracking insert)
  *   UT-404 moveFolder (rename + child file path rewrite)
- *   UT-405 moveFolder (cross-FS fallback via copy + remove)
+ *   UT-405 a failed move is fail-closed (no copy fallback, no rollback delete)
  *   UT-406 deleteFolder (Mode 2 warn-only: state flip to suppressed)
  *   UT-407 moveItem (conflict-gate refusal + state=conflict-blocked)
  *   UT-408 moveItem (clean → file moved + record re-keyed)
@@ -16,6 +16,9 @@
  *   UT-416 moveItem reads live canonicalLocalPath after stale payload (Track A #3)
  *   UT-417 moveItem uses live source when destination differs from live (Track A #3)
  *   UT-418 moveFolder acquires per-attachment lock for each child (Track A #4)
+ *
+ * Move refusals (missing source, existing / tracked destination, case-only
+ * alias, destination inside source) live in mirrorMoveSafety.test.mjs.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -67,6 +70,54 @@ function resetIOMocks() {
   IOUtils.remove = vi.fn(async () => {});
   IOUtils.writeJSON = vi.fn(async () => {});
   IOUtils.readJSON = vi.fn(async () => ({}));
+  installNsIFileMock();
+}
+
+// Folder moves go through ONE atomic nsIFile.renameTo (ZW311-DS-02), never
+// IOUtils.move. Local XPCOM stub (test/setup/geckoMocks.js's nsIFile has no
+// renameTo): every renameTo is recorded in `dirRenames` as [src, dst]; a test
+// makes it fail by setting `renameToImpl` to a function that throws.
+let dirRenames = [];
+let renameToImpl = null;
+function installNsIFileMock() {
+  dirRenames = [];
+  renameToImpl = null;
+  globalThis.Components = {
+    classes: {
+      '@mozilla.org/file/local;1': {
+        createInstance: vi.fn(() => {
+          const f = {
+            path: null,
+            initWithPath: vi.fn((p) => { f.path = p; }),
+            exists: vi.fn(() => true),
+            renameTo: vi.fn((newParent, newName) => {
+              const dst = `${newParent.path}/${newName}`;
+              if (renameToImpl) renameToImpl(f.path, dst);
+              dirRenames.push([f.path, dst]);
+            }),
+          };
+          return f;
+        }),
+      },
+    },
+    interfaces: { nsIFile: {} },
+  };
+}
+
+/** What Gecko throws when a rename would cross volumes (EXDEV / ERROR_NOT_SAME_DEVICE). */
+function accessDenied() {
+  return Object.assign(
+    new Error('Component returned failure code: 0x80520015 (NS_ERROR_FILE_ACCESS_DENIED) [nsIFile.renameTo]'),
+    { name: 'NS_ERROR_FILE_ACCESS_DENIED', result: 0x80520015 },
+  );
+}
+
+// The default `IOUtils.exists → true` claims EVERY path exists — including a
+// move's destination, which the fail-closed pre-flight refuses (ZW10-MIR-02).
+// Happy-path move tests model a real disk instead: these subtrees are absent.
+function absentOnDisk(...absPaths) {
+  IOUtils.exists.mockImplementation(async (p) =>
+    !absPaths.some((a) => p === a || p.startsWith(a + '/')));
 }
 
 beforeEach(() => {
@@ -232,6 +283,7 @@ describe('UT-404: moveFolder (rename) + child path rewrite', () => {
       state: STATE.CLEAN,
     }));
     init({ trackingStore: store });
+    absentOnDisk('/watch/NewName');
 
     const result = await execute({
       type: 'moveFolder',
@@ -242,7 +294,9 @@ describe('UT-404: moveFolder (rename) + child path rewrite', () => {
       },
     });
     expect(result.ok).toBe(true);
-    expect(IOUtils.move).toHaveBeenCalledWith('/watch/OldName', '/watch/NewName', expect.any(Object));
+    // One atomic rename of the folder — never IOUtils.move for a directory.
+    expect(dirRenames).toEqual([['/watch/OldName', '/watch/NewName']]);
+    expect(IOUtils.move).not.toHaveBeenCalled();
 
     expect(store.getCollectionRecord('SUB1').localPath).toBe('NewName');
     expect(store.getByLocalPath('OldName/paper.pdf')).toBe(null);
@@ -273,6 +327,7 @@ describe('UT-404: moveFolder (rename) + child path rewrite', () => {
 
   it('pre-creates the destination parent for cross-parent moves', async () => {
     init({ trackingStore: await makeStore() });
+    absentOnDisk('/watch/B');
     await execute({
       type: 'moveFolder',
       payload: {
@@ -287,41 +342,152 @@ describe('UT-404: moveFolder (rename) + child path rewrite', () => {
 });
 
 // ─── UT-405 ────────────────────────────────────────────────────────────────
+//
+// Was "cross-FS fallback via copy + remove". That fallback (and its rollback
+// `IOUtils.remove(dst)`) only ever ran for NotFound / AlreadyExists / EINVAL
+// and is what deleted a Finder-renamed folder (ZW10-MIR-01) or overwrote
+// another item's file (ZW10-MIR-02). A failed move now does nothing further.
+// Folders move with one atomic nsIFile.renameTo (ZW311-DS-02): across volumes
+// it fails and the folder stays put — IOUtils.move would copy the tree, skip
+// whatever it failed to copy, and then delete the source.
 
-describe('UT-405: moveFolder cross-FS fallback', () => {
-  it('falls back to copy + remove when IOUtils.move throws', async () => {
-    init({ trackingStore: await makeStore() });
-    IOUtils.move.mockRejectedValueOnce(new Error('EXDEV: cross-device link'));
+describe('UT-405: a failed move is fail-closed (no copy fallback, no rollback delete)', () => {
+  it('moveFolder: renameTo throws → no IOUtils.move/copy/remove, warning, tracking untouched', async () => {
+    const store = await makeStore();
+    store.add(createCollectionRecord({ localPath: 'A', zoteroCollectionKey: 'SUB1', state: STATE.CLEAN }));
+    store.add(createFileRecord({
+      localPath: 'A/p.pdf', canonicalLocalPath: 'A/p.pdf',
+      zoteroAttachmentKey: 'K1', lastSyncedHash: 'h', state: STATE.CLEAN,
+    }));
+    init({ trackingStore: store });
+    absentOnDisk('/watch/B');
+    renameToImpl = () => {
+      throw Object.assign(new Error('Component returned failure code: 0x80520012 (NS_ERROR_FILE_NOT_FOUND) [nsIFile.renameTo]'),
+        { name: 'NS_ERROR_FILE_NOT_FOUND', result: 0x80520012 });
+    };
+
     const result = await execute({
       type: 'moveFolder',
-      payload: {
-        collectionKey: 'SUB1',
-        oldRelativePath: 'A',
-        newRelativePath: 'B',
-      },
+      payload: { collectionKey: 'SUB1', oldRelativePath: 'A', newRelativePath: 'B' },
     });
-    expect(result.ok).toBe(true);
-    expect(result.reason).toBe('copy-fallback');
-    expect(IOUtils.copy).toHaveBeenCalledWith('/watch/A', '/watch/B', { recursive: true });
-    expect(IOUtils.remove).toHaveBeenCalledWith('/watch/A', { recursive: true });
+
+    expect(result).toMatchObject({ ok: false, reason: 'move-failed' });
+    expect(result.error).toMatch(/NS_ERROR_FILE_NOT_FOUND/);
+    expect(dirRenames).toEqual([]); // the one attempt threw
+    expect(IOUtils.move).not.toHaveBeenCalled();
+    expect(IOUtils.copy).not.toHaveBeenCalled();
+    expect(IOUtils.remove).not.toHaveBeenCalled();
+    expect(store.getCollectionRecord('SUB1').localPath).toBe('A');
+    expect(store.getByLocalPath('A/p.pdf')).toBeTruthy();
+    expect(store.getByLocalPath('B/p.pdf')).toBe(null);
   });
 
-  it('returns io-error and rolls back partial copy when copy ALSO fails', async () => {
-    init({ trackingStore: await makeStore() });
-    IOUtils.move.mockRejectedValueOnce(new Error('EXDEV'));
-    IOUtils.copy.mockRejectedValueOnce(new Error('ENOSPC'));
+  it('moveFolder across volumes (renameTo → NS_ERROR_FILE_ACCESS_DENIED): cross-volume, folder left in place, tracking untouched', async () => {
+    const store = await makeStore();
+    store.add(createCollectionRecord({ localPath: 'A', zoteroCollectionKey: 'SUB1', state: STATE.CLEAN }));
+    store.add(createFileRecord({
+      localPath: 'A/p.pdf', canonicalLocalPath: 'A/p.pdf',
+      zoteroAttachmentKey: 'K1', lastSyncedHash: 'h', state: STATE.CLEAN,
+    }));
+    init({ trackingStore: store });
+    absentOnDisk('/watch/B');
+    renameToImpl = () => { throw accessDenied(); };
+
     const result = await execute({
       type: 'moveFolder',
-      payload: {
-        collectionKey: 'SUB1',
-        oldRelativePath: 'A',
-        newRelativePath: 'B',
-      },
+      payload: { collectionKey: 'SUB1', oldRelativePath: 'A', newRelativePath: 'B' },
     });
-    expect(result.ok).toBe(false);
-    expect(result.reason).toBe('io-error');
-    // Rollback: should try to remove the partial destination
-    expect(IOUtils.remove).toHaveBeenCalledWith('/watch/B', expect.objectContaining({ recursive: true, ignoreAbsent: true }));
+
+    expect(result).toMatchObject({ ok: false, reason: 'cross-volume' });
+    expect(IOUtils.move).not.toHaveBeenCalled();
+    expect(IOUtils.copy).not.toHaveBeenCalled();
+    expect(IOUtils.remove).not.toHaveBeenCalled();
+    expect(store.getCollectionRecord('SUB1').localPath).toBe('A');
+    expect(store.getByLocalPath('A/p.pdf')).toBeTruthy();
+  });
+
+  it('moveFolder: a cross-device failure recognised by its message alone (EXDEV) is reported as cross-volume', async () => {
+    const store = await makeStore();
+    store.add(createCollectionRecord({ localPath: 'A', zoteroCollectionKey: 'SUB1', state: STATE.CLEAN }));
+    init({ trackingStore: store });
+    absentOnDisk('/watch/B');
+    renameToImpl = () => { throw new Error('rename failed: EXDEV (Invalid cross-device link)'); };
+
+    const result = await execute({
+      type: 'moveFolder',
+      payload: { collectionKey: 'SUB1', oldRelativePath: 'A', newRelativePath: 'B' },
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: 'cross-volume' });
+    expect(IOUtils.move).not.toHaveBeenCalled();
+  });
+
+  it('moveFolder without nsIFile.renameTo (XPCOM unavailable): fails closed — never falls back to IOUtils.move', async () => {
+    const store = await makeStore();
+    store.add(createCollectionRecord({ localPath: 'A', zoteroCollectionKey: 'SUB1', state: STATE.CLEAN }));
+    init({ trackingStore: store });
+    absentOnDisk('/watch/B');
+    globalThis.Components = {
+      classes: { '@mozilla.org/file/local;1': { createInstance: vi.fn(() => ({ initWithPath: vi.fn() })) } },
+      interfaces: { nsIFile: {} },
+    };
+
+    const result = await execute({
+      type: 'moveFolder',
+      payload: { collectionKey: 'SUB1', oldRelativePath: 'A', newRelativePath: 'B' },
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: 'move-failed' });
+    expect(result.error).toMatch(/renameTo is unavailable/);
+    expect(IOUtils.move).not.toHaveBeenCalled();
+    expect(IOUtils.copy).not.toHaveBeenCalled();
+    expect(IOUtils.remove).not.toHaveBeenCalled();
+    expect(store.getCollectionRecord('SUB1').localPath).toBe('A');
+  });
+
+  it('moveItem: IOUtils.move throws → no copy/remove, record kept at the old path', async () => {
+    const store = await makeStore();
+    store.add(createFileRecord({
+      localPath: 'A/p.pdf', canonicalLocalPath: 'A/p.pdf',
+      zoteroAttachmentKey: 'K1', lastSyncedHash: 'fakehash', state: STATE.CLEAN,
+    }));
+    init({ trackingStore: store });
+    absentOnDisk('/watch/B');
+    IOUtils.move.mockRejectedValueOnce(new Error('NotFoundError'));
+
+    const result = await execute({
+      type: 'moveItem',
+      payload: { attachmentKey: 'K1', oldCanonicalPath: 'A/p.pdf', newCanonicalPath: 'B/p.pdf' },
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: 'move-failed' });
+    expect(IOUtils.copy).not.toHaveBeenCalled();
+    expect(IOUtils.remove).not.toHaveBeenCalled();
+    expect(store.getByLocalPath('A/p.pdf')).toBeTruthy();
+    expect(store.getByLocalPath('B/p.pdf')).toBe(null);
+  });
+
+  it('zoteroCollectionDeleted (Mode 3): a failed plugin-trash move → no copy/remove, tracking kept', async () => {
+    getPref.mockImplementation((key) => ({ sourcePath: '/watch', mode: 'mode3' }[key]));
+    const store = await makeStore();
+    store.add(createCollectionRecord({ localPath: 'Methods', zoteroCollectionKey: 'SUB1', state: STATE.CLEAN }));
+    init({ trackingStore: store });
+    IOUtils.exists.mockImplementation(async (p) => p === '/watch/Methods');
+    renameToImpl = () => {
+      throw Object.assign(new Error('Component returned failure code: 0x80004005 (NS_ERROR_FAILURE) [nsIFile.renameTo]'),
+        { name: 'NS_ERROR_FAILURE', result: 0x80004005 });
+    };
+
+    const result = await execute({
+      type: 'zoteroCollectionDeleted',
+      payload: { collectionKey: 'SUB1', oldRelativePath: 'Methods' },
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: 'move-failed' });
+    expect(IOUtils.move).not.toHaveBeenCalled();
+    expect(IOUtils.copy).not.toHaveBeenCalled();
+    expect(IOUtils.remove).not.toHaveBeenCalled();
+    expect(store.getCollectionRecord('SUB1')).toBeTruthy();
   });
 });
 
@@ -385,6 +551,7 @@ describe('UT-408: moveItem happy path', () => {
       state: STATE.CLEAN,
     }));
     init({ trackingStore: store });
+    absentOnDisk('/watch/New');
 
     const result = await execute({
       type: 'moveItem',
@@ -395,7 +562,10 @@ describe('UT-408: moveItem happy path', () => {
       },
     });
     expect(result.ok).toBe(true);
-    expect(IOUtils.move).toHaveBeenCalledWith('/watch/Old/paper.pdf', '/watch/New/paper.pdf', expect.any(Object));
+    // A single FILE still moves with IOUtils.move + noOverwrite (a failed
+    // cross-volume file copy throws with the source kept) — never renameTo.
+    expect(IOUtils.move).toHaveBeenCalledWith('/watch/Old/paper.pdf', '/watch/New/paper.pdf', { noOverwrite: true });
+    expect(dirRenames).toEqual([]);
     expect(store.getByLocalPath('Old/paper.pdf')).toBe(null);
     expect(store.getByLocalPath('New/paper.pdf')).toBeTruthy();
     expect(store.getByLocalPath('New/paper.pdf').canonicalLocalPath).toBe('New/paper.pdf');
@@ -602,6 +772,7 @@ describe('UT-414: moveFolder rewrites canonicalLocalPath for multi-collection it
       state: STATE.CLEAN,
     }));
     init({ trackingStore: store });
+    absentOnDisk('/watch/Methodology');
 
     // Rename Methods → Methodology. The Refs-side record's localPath
     // doesn't change, but its canonicalLocalPath must be rewritten.
@@ -783,6 +954,7 @@ describe('UT-417: _moveItem uses live source when destination differs from live'
 
     // Same-cycle rewrite to B.
     store.update('A/paper.pdf', { canonicalLocalPath: 'B/paper.pdf' });
+    absentOnDisk('/watch/C');
 
     const result = await execute({
       type: 'moveItem',
@@ -813,22 +985,26 @@ describe('UT-418: _moveFolder acquires per-attachment lock for each child', () =
       state: STATE.CLEAN,
     }));
     init({ trackingStore: store });
+    absentOnDisk('/watch/New');
 
     const order = [];
     let releaseMove;
     const moveBlock = new Promise((r) => { releaseMove = r; });
 
-    // Block IOUtils.move (the moveFolder rename) so we can prove the
-    // concurrent moveItem cannot enter the per-attachment lock while
-    // moveFolder's rewrite loop is still in flight.
-    IOUtils.move.mockImplementation(async (src, dst) => {
-      if (src === '/watch/Old') {
+    // Block moveFolder's last async step before the rename (creating the
+    // destination's parent) so we can prove the concurrent moveItem cannot
+    // observe a half-done move: the folder rename itself (nsIFile.renameTo)
+    // is synchronous, and the per-attachment rewrite follows it.
+    IOUtils.makeDirectory.mockImplementation(async (p) => {
+      if (p === '/watch') {
         order.push('moveFolder:io-start');
         await moveBlock;
         order.push('moveFolder:io-end');
-      } else {
-        order.push(`moveItem:io ${src} → ${dst}`);
       }
+    });
+    renameToImpl = (src, dst) => order.push(`moveFolder:rename ${src} → ${dst}`);
+    IOUtils.move.mockImplementation(async (src, dst) => {
+      order.push(`moveItem:io ${src} → ${dst}`);
     });
 
     const pFolder = execute({
@@ -840,8 +1016,8 @@ describe('UT-418: _moveFolder acquires per-attachment lock for each child', () =
       },
     });
 
-    // Give moveFolder time to enter IOUtils.move (and therefore reach the
-    // per-attachment rewrite loop only AFTER we release).
+    // Give moveFolder time to reach the blocked parent mkdir (so it can only
+    // rename + run the per-attachment rewrite loop AFTER we release).
     await new Promise((r) => setTimeout(r, 0));
     expect(order).toEqual(['moveFolder:io-start']);
 
@@ -870,6 +1046,8 @@ describe('UT-418: _moveFolder acquires per-attachment lock for each child', () =
     await Promise.all([pFolder, pItem]);
     expect(order[0]).toBe('moveFolder:io-start');
     expect(order).toContain('moveFolder:io-end');
+    expect(order).toContain('moveFolder:rename /watch/Old → /watch/New');
+    expect(order.some((o) => o.startsWith('moveItem:io'))).toBe(false);
 
     // Final state: record is re-keyed under New/, and the moveItem ran AFTER
     // the rewrite (so it saw the new path).
@@ -889,6 +1067,7 @@ describe('UT-418: _moveFolder acquires per-attachment lock for each child', () =
       state: STATE.CLEAN,
     }));
     init({ trackingStore: store });
+    absentOnDisk('/watch/New');
 
     const result = await execute({
       type: 'moveFolder',
@@ -1015,11 +1194,9 @@ describe('UT-419: _deleteFolder Mode 3 routes through plugin trash', () => {
 
     expect(result.ok).toBe(true);
     expect(result.trashPath).toBe('.zotero-watch-trash/Methods');
-    expect(IOUtils.move).toHaveBeenCalledWith(
-      '/watch/Methods',
-      '/watch/.zotero-watch-trash/Methods',
-      expect.anything()
-    );
+    // One atomic folder rename into the plugin trash — never IOUtils.move.
+    expect(dirRenames).toEqual([['/watch/Methods', '/watch/.zotero-watch-trash/Methods']]);
+    expect(IOUtils.move).not.toHaveBeenCalled();
     expect(store.getCollectionRecord('SUB1')).toBe(null);
     expect(store.getByLocalPath('Methods/a.pdf')).toBe(null);
     expect(store.getByLocalPath('Methods/sub/b.pdf')).toBe(null);
@@ -1049,6 +1226,33 @@ describe('UT-419: _deleteFolder Mode 3 routes through plugin trash', () => {
     expect(result.trashPath).toMatch(/^\.zotero-watch-trash\/Methods\.\d+$/);
     const stamp = parseInt(result.trashPath.match(/Methods\.(\d+)$/)[1], 10);
     expect(stamp).toBeGreaterThanOrEqual(before);
+    expect(dirRenames).toEqual([['/watch/Methods', `/watch/${result.trashPath}`]]);
+  });
+
+  it('a plugin-trash move that would cross volumes (symlinked folder) leaves the folder + tracking in place', async () => {
+    const store = await makeStore();
+    store.add(createCollectionRecord({
+      localPath: 'Methods', zoteroCollectionKey: 'SUB1', state: STATE.CLEAN,
+    }));
+    store.add(createFileRecord({
+      localPath: 'Methods/a.pdf', canonicalLocalPath: 'Methods/a.pdf',
+      zoteroAttachmentKey: 'K1', lastSyncedHash: 'fakehash', state: STATE.CLEAN,
+    }));
+    init({ trackingStore: store });
+    IOUtils.exists.mockImplementation(async (p) => p === '/watch/Methods' || p === '/watch/Methods/a.pdf');
+    renameToImpl = () => { throw accessDenied(); };
+
+    const result = await execute({
+      type: 'deleteFolder',
+      payload: { collectionKey: 'SUB1', oldRelativePath: 'Methods' },
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: 'cross-volume' });
+    expect(IOUtils.move).not.toHaveBeenCalled();
+    expect(IOUtils.copy).not.toHaveBeenCalled();
+    expect(IOUtils.remove).not.toHaveBeenCalled();
+    expect(store.getCollectionRecord('SUB1')).toBeTruthy();
+    expect(store.getByLocalPath('Methods/a.pdf')).toBeTruthy();
   });
 
   it('source already missing → drops tracking + returns ok with already-missing reason', async () => {
@@ -1159,7 +1363,7 @@ describe('UT-420: _deleteFolder bulk-delete protection (Mode 3)', () => {
 
     expect(Services.prompt.confirmEx).toHaveBeenCalledTimes(1);
     expect(result.ok).toBe(true);
-    expect(IOUtils.move).toHaveBeenCalled();
+    expect(dirRenames).toEqual([['/watch/Big', '/watch/.zotero-watch-trash/Big']]);
   });
 
   it('over-threshold by percent (>20%) prompts before moving', async () => {
@@ -1198,7 +1402,7 @@ describe('UT-420: _deleteFolder bulk-delete protection (Mode 3)', () => {
 
     expect(Services.prompt.confirmEx).not.toHaveBeenCalled();
     expect(result.ok).toBe(true);
-    expect(IOUtils.move).toHaveBeenCalled();
+    expect(dirRenames).toEqual([['/watch/Big', '/watch/.zotero-watch-trash/Big']]);
   });
 
   it('user declines → no move, no tracking change, returns bulk-confirm-denied', async () => {
@@ -1296,8 +1500,8 @@ describe('UT-422: canSafelyMove hash cache integration (WP-C #2)', () => {
 describe('UT-421: _moveFolder rewrites children in parallel (WP-C #1)', () => {
   it('overlaps per-child rewrites under the concurrency cap', async () => {
     // Seed 20 children all under the moved subtree, each with its own
-    // attachment key (so each acquires a DIFFERENT lock). Block IOUtils.move
-    // briefly to simulate slow FS work and detect overlap during the
+    // attachment key (so each acquires a DIFFERENT lock). Simulate slow FS
+    // work and detect overlap during the
     // tracking-store rewrite pass. Without parallelism this would have
     // run strictly sequentially.
     const store = await makeStore();
@@ -1315,6 +1519,7 @@ describe('UT-421: _moveFolder rewrites children in parallel (WP-C #1)', () => {
       }));
     }
     init({ trackingStore: store });
+    absentOnDisk('/watch/New');
 
     // Track in-flight worker count to prove overlap.
     let active = 0;
@@ -1382,6 +1587,7 @@ describe('UT-421: _moveFolder rewrites children in parallel (WP-C #1)', () => {
       state: STATE.CLEAN,
     }));
     init({ trackingStore: store });
+    absentOnDisk('/watch/New');
 
     const result = await execute({
       type: 'moveFolder',
@@ -1553,7 +1759,7 @@ describe('UT-424: zoteroCollectionDeleted per-child local-hash gate', () => {
 
     expect(result.ok).toBe(true);
     expect(result.trashPath).toBe('.zotero-watch-trash/Methods');
-    expect(IOUtils.move).toHaveBeenCalled();
+    expect(dirRenames).toEqual([['/watch/Methods', '/watch/.zotero-watch-trash/Methods']]);
     // The missing-file child was not flipped to CONFLICT_BLOCKED.
     expect(store.getByLocalPath('Methods/gone.pdf')).toBe(null); // dropped with the subtree
   });
@@ -1571,6 +1777,7 @@ describe('UT-424: zoteroCollectionDeleted per-child local-hash gate', () => {
     });
     expect(result.ok).toBe(true);
     expect(result.trashPath).toBe('.zotero-watch-trash/Methods');
+    expect(dirRenames).toEqual([['/watch/Methods', '/watch/.zotero-watch-trash/Methods']]);
   });
 
   it('moveItem resolves nested relative paths correctly (Methods/paper.pdf → Other/paper.pdf)', async () => {
@@ -1580,7 +1787,7 @@ describe('UT-424: zoteroCollectionDeleted per-child local-hash gate', () => {
       zoteroAttachmentKey: 'K1', lastSyncedHash: 'fakehash', state: STATE.CLEAN,
     }));
     init({ trackingStore: store });
-    IOUtils.exists.mockResolvedValue(true);
+    absentOnDisk('/watch/Other');
 
     const result = await execute({
       type: 'moveItem',

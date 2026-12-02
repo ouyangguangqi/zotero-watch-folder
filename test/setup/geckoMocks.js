@@ -165,12 +165,11 @@ globalThis.Services = {
 };
 
 // --- Components (XPCOM) ---
-// Minimal stub that lets watchFolder._moveToOSTrash exercise the
-// nsIFile.moveToTrash path. Tests can override Components.classes[...] etc.
+// Minimal nsIFile stub. Like real Gecko 115/140 (Zotero 7–10) it has NO
+// moveToTrash — tests that need one override Components.classes[...].
 function _makeMockNsIFile() {
   return {
     initWithPath: vi.fn(),
-    moveToTrash: vi.fn(),
   };
 }
 globalThis.Components = {

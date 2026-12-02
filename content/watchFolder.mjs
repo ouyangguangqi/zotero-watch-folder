@@ -1715,10 +1715,14 @@ export class WatchFolderService {
    * tracking records are dropped without any disk action.
    *
    * Mode 3 disk-action policy (pref `diskDeleteOnTrash`):
-   *   - 'never'     : leave source files alone, drop tracking
-   *   - 'os_trash'  : move canonical files to OS trash silently
+   *   - 'plugin_trash' : move canonical files into `.zotero-watch-trash/`
+   *   - 'never'     : leave source files alone (records suppressed)
    *   - 'permanent' : permanently delete canonical files silently
-   *   - 'ask'       : show 3-button dialog (OS trash / Permanent / Keep)
+   *   - 'ask'       : show 3-button dialog (plugin trash / Keep / Permanent)
+   *   - 'os_trash'  : RETIRED — no supported Gecko has an OS-trash API, so a
+   *                   stale value is treated as 'ask' (no UI → keep).
+   * A failed trash/delete always KEEPS the file (suppressed) — fail-closed,
+   * never escalated to another disposal method.
    *
    * Mode 2: never touches disk; surfaces a warningSink entry per
    * attachment and drops all related tracking records.
@@ -1901,6 +1905,11 @@ export class WatchFolderService {
     }
 
     let action = getPref('diskDeleteOnTrash') || 'plugin_trash';
+    // 'os_trash' is retired: Gecko has no nsIFile.moveToTrash, and the old
+    // helper silently fell back to a PERMANENT delete. A stale value (old
+    // build / about:config) degrades fail-closed to 'ask' — the prompt, which
+    // returns 'never' (keep) when there is no UI. Never a silent action.
+    if (action === 'os_trash') action = 'ask';
     if (action === 'ask' && deletable.length > 0) {
       action = this._promptDiskDelete(
         deletable.map(p => ({ attachmentKey: p.attachmentKey, path: p.canonicalDiskPath }))
@@ -1908,8 +1917,9 @@ export class WatchFolderService {
     }
     for (const p of plans) {
       let trashPath = null;   // sync-root-relative path inside plugin trash
-      let movedToRecoverable = false; // covers plugin_trash + os_trash success
+      let movedToRecoverable = false; // plugin_trash success only
       let fileRemoved = false; // canonical bytes are actually gone from disk
+      let trashFailed = false; // a plugin-trash attempt failed → file kept
       if (p.canonicalDiskPath) {
         if (action === 'plugin_trash') {
           trashPath = await this._moveToPluginTrash(p.canonicalDiskPath);
@@ -1917,26 +1927,11 @@ export class WatchFolderService {
             movedToRecoverable = true;
             fileRemoved = true;
           } else {
-            // Fall back to OS trash so the user doesn't end up with an
-            // un-actioned file plus a missing tracking record. Logged
-            // inside _moveToPluginTrash; mirror the OS-trash debug here
-            // so the chain is visible.
-            Zotero.debug(`[WatchFolder] _handleZoteroTrash: plugin-trash failed, falling back to OS trash for ${p.canonicalDiskPath}`);
-            try {
-              await this._moveToOSTrash(p.canonicalDiskPath);
-              movedToRecoverable = true;
-              fileRemoved = true;
-            } catch (e) {
-              Zotero.debug(`[WatchFolder] OS-trash fallback failed for ${p.canonicalDiskPath}: ${e?.message ?? e}`);
-            }
-          }
-        } else if (action === 'os_trash') {
-          try {
-            await this._moveToOSTrash(p.canonicalDiskPath);
-            movedToRecoverable = true;
-            fileRemoved = true;
-          } catch (e) {
-            Zotero.debug(`[WatchFolder] _handleZoteroTrash os_trash failed for ${p.canonicalDiskPath}: ${e?.message ?? e}`);
+            // FAIL-CLOSED: keep the file (suppressed below). No fallback to
+            // another disposal method — the old OS-trash fallback was a
+            // silent PERMANENT delete on every supported Gecko.
+            trashFailed = true;
+            Zotero.debug(`[WatchFolder] _handleZoteroTrash: plugin-trash failed for ${p.canonicalDiskPath}; file kept`);
           }
         } else if (action === 'permanent') {
           try {
@@ -1947,12 +1942,13 @@ export class WatchFolderService {
             Zotero.debug(`[WatchFolder] _handleZoteroTrash: failed to delete ${p.canonicalDiskPath}: ${e?.message ?? e}`);
           }
         }
-        // 'never' → leave canonical file alone (fileRemoved stays false)
+        // 'never' (or any unrecognised value) → leave canonical file alone
+        // (fileRemoved stays false)
       }
 
-      // Emit a tombstone when the canonical file landed in plugin or OS
-      // trash so RST.1 / RST.3 can re-link on restore. Skipped for
-      // 'permanent' (unrecoverable) and 'never' (file untouched) so the
+      // Emit a tombstone when the canonical file landed in the plugin trash
+      // so RST.1 / RST.3 can re-link on restore. Skipped for 'permanent'
+      // (unrecoverable), 'never' and a failed trash (file untouched) so the
       // tracking store doesn't grow tombstones that can never resolve.
       if (movedToRecoverable) {
         try {
@@ -1963,7 +1959,7 @@ export class WatchFolderService {
             zoteroAttachmentKey: p.attachmentKey,
             zoteroItemKey: p.canonical.zoteroItemKey,
             deletedFrom: 'zotero',
-            trashPath: trashPath, // null for OS-trash (unreachable for restore)
+            trashPath: trashPath, // `.zotero-watch-trash/…` (restore source)
             originalHash: p.canonical.lastSyncedHash,
           }));
         } catch (e) {
@@ -1988,7 +1984,9 @@ export class WatchFolderService {
               attachmentKey: p.attachmentKey,
               path: p.canonical.localPath,
               reason: 'kept-local',
-              message: `Zotero item trashed; local file "${p.canonical.localPath}" kept on disk and suppressed (won't re-import). Resolve via the prefs pane.`,
+              message: trashFailed
+                ? `Zotero item trashed, but local file "${p.canonical.localPath}" could not be moved to the plugin trash — kept on disk and suppressed (won't re-import). Resolve via the prefs pane.`
+                : `Zotero item trashed; local file "${p.canonical.localPath}" kept on disk and suppressed (won't re-import). Resolve via the prefs pane.`,
             });
           } catch (_e) { /* sink unavailable */ }
         } else {
@@ -2113,7 +2111,8 @@ export class WatchFolderService {
       // RST.6: destination collision → restore as copy with suffix;
       // never overwrite. Existing file at the target gets to keep its
       // path; the restored copy lands at `<name>.restored.<ts>.<ext>`.
-      if (await IOUtils.exists(dstAbs).catch(() => false)) {
+      // An exists() error counts as occupied (fail-closed).
+      if (await IOUtils.exists(dstAbs).catch(() => true)) {
         const dotIdx = dstRel.lastIndexOf('.');
         const slashIdx = dstRel.lastIndexOf('/');
         const hasExt = dotIdx > slashIdx;
@@ -2123,6 +2122,13 @@ export class WatchFolderService {
           : `${dstRel}.restored.${stamp}`;
         dstRel2 = suffixed;
         dstAbs = PathUtils.join(watchPath, ...dstRel2.split('/'));
+        // Suffixed target occupied too (or unknowable) → refuse: the file
+        // stays in plugin trash and the tombstone is kept for a later retry.
+        if (await IOUtils.exists(dstAbs).catch(() => true)) {
+          Zotero.debug(`[WatchFolder] _handleZoteroRestore: ${dstAbs} already exists; ${srcAbs} left in plugin trash`);
+          this._reportRestoreKept(attachmentKey, dstRel, srcRel, 'destination-exists');
+          continue;
+        }
       }
 
       // Pre-create destination parent.
@@ -2136,19 +2142,16 @@ export class WatchFolderService {
         }
       }
 
+      // No-clobber move. No copy+remove fallback: IOUtils.move already copies
+      // + removes across filesystems itself, and the old fallback overwrote
+      // dstAbs and its rollback could delete a file this call never created.
+      // On failure the file stays in plugin trash and the tombstone is kept.
       try {
-        await IOUtils.move(srcAbs, dstAbs);
+        await IOUtils.move(srcAbs, dstAbs, { noOverwrite: true });
       } catch (moveErr) {
-        // Cross-FS fallback.
-        try {
-          await IOUtils.copy(srcAbs, dstAbs);
-          await IOUtils.remove(srcAbs);
-        } catch (copyErr) {
-          try { await IOUtils.remove(dstAbs, { ignoreAbsent: true }); }
-          catch (_e) { /* best effort */ }
-          Zotero.debug(`[WatchFolder] _handleZoteroRestore: move ${srcAbs} → ${dstAbs} failed: ${copyErr?.message ?? copyErr}`);
-          continue;
-        }
+        Zotero.debug(`[WatchFolder] _handleZoteroRestore: move ${srcAbs} → ${dstAbs} failed (left in plugin trash): ${moveErr?.message ?? moveErr}`);
+        this._reportRestoreKept(attachmentKey, dstRel2, srcRel, 'move-failed');
+        continue;
       }
 
       // Re-create the FileRecord and drop the tombstone.
@@ -2168,15 +2171,37 @@ export class WatchFolderService {
   }
 
   /**
+   * Surface a refused/failed RST.1 restore: the Zotero attachment is back but
+   * its file stays in the plugin trash (tombstone kept, nothing overwritten).
+   *
+   * @param {string} attachmentKey
+   * @param {string} dstRel - Sync-root-relative restore target.
+   * @param {string} trashRel - Sync-root-relative path inside plugin trash.
+   * @param {string} reason - 'destination-exists' | 'move-failed'
+   */
+  _reportRestoreKept(attachmentKey, dstRel, trashRel, reason) {
+    try {
+      reportWarning({
+        category: WARNING_CATEGORY.IO_ERROR,
+        actionType: 'zotero-restore',
+        attachmentKey,
+        path: dstRel,
+        reason,
+        message: `Zotero item restored, but its file was not moved back to "${dstRel}" (${reason}) — it is still in the plugin trash at "${trashRel}". Nothing was overwritten.`,
+      });
+    } catch (_e) { /* sink unavailable */ }
+  }
+
+  /**
    * Show a 3-button confirm dialog asking what to do with the watch-folder
-   * source files. The default action is to move them to the OS trash (Mac
-   * Trash / Windows Recycle Bin / XDG Trash) — recoverable from the OS.
+   * source files. The default button moves them to the recoverable plugin
+   * trash (`.zotero-watch-trash/` under the watch root). No UI → 'never'.
    *
    * "Don't ask again" persists the chosen action to the `diskDeleteOnTrash`
-   * preference.
+   * preference ('permanent' is downgraded to 'plugin_trash' on persist).
    *
-   * @param {{itemID: number, path: string}[]} targets
-   * @returns {'os_trash' | 'permanent' | 'never'} The chosen action
+   * @param {{attachmentKey: string, path: string}[]} targets
+   * @returns {'plugin_trash' | 'permanent' | 'never'} The chosen action
    */
   _promptDiskDelete(targets) {
     const window = this._pickWindow();
@@ -2208,8 +2233,9 @@ export class WatchFolderService {
       // root) keeps the file recoverable AND addressable from the same
       // mount as the original — a difference that matters when the watch
       // root is on a network share, an external drive, or anywhere the
-      // OS trash can't reach. OS trash + permanent stay accessible via
-      // about:config (diskDeleteOnTrash=os_trash / permanent).
+      // OS trash can't reach. Permanent stays reachable via about:config
+      // (diskDeleteOnTrash=permanent); 'os_trash' is retired (no supported
+      // Gecko has an OS-trash API) and is treated as 'ask'.
       message,
       flags,
       'Move to plugin trash',  // Button 0 → recoverable, default
@@ -2262,7 +2288,8 @@ export class WatchFolderService {
    * @param {string} absPath - Absolute source path inside the watch root.
    * @returns {Promise<string|null>} Sync-root-relative `trashPath`
    *   (e.g. `.zotero-watch-trash/Methods/paper.pdf`) on success, or
-   *   `null` if the move failed and the caller should fall back.
+   *   `null` if the move was refused or failed — the source file is then
+   *   untouched and the caller must KEEP it (fail-closed; no fallback).
    */
   async _moveToPluginTrash(absPath) {
     const watchRoot = getPref('sourcePath');
@@ -2296,8 +2323,9 @@ export class WatchFolderService {
 
     // Collision handling (RST.6): never overwrite. Suffix with a
     // millisecond timestamp before the extension so the original
-    // basename is preserved and listings stay sorted.
-    if (await IOUtils.exists(trashAbs).catch(() => false)) {
+    // basename is preserved and listings stay sorted. An exists() error
+    // counts as occupied (fail-closed).
+    if (await IOUtils.exists(trashAbs).catch(() => true)) {
       const dotIdx = rel.lastIndexOf('.');
       const slashIdx = rel.lastIndexOf('/');
       const hasExt = dotIdx > slashIdx;
@@ -2307,57 +2335,50 @@ export class WatchFolderService {
         : `${rel}.${stamp}`;
       trashRel = `${TRASH_DIRNAME}/${suffixed}`;
       trashAbs = PathUtils.join(watchRoot, ...trashRel.split('/'));
+      if (await IOUtils.exists(trashAbs).catch(() => true)) {
+        Zotero.debug(`[WatchFolder] _moveToPluginTrash: ${trashAbs} already exists; refusing (file kept)`);
+        return null;
+      }
     }
 
+    // No-clobber move. No copy+remove fallback: IOUtils.move already copies
+    // + removes across filesystems itself, and the old fallback overwrote the
+    // target and its rollback could delete an earlier trashed copy that this
+    // call never created.
     try {
-      await IOUtils.move(absPath, trashAbs);
+      await IOUtils.move(absPath, trashAbs, { noOverwrite: true });
       Zotero.debug(`[WatchFolder] _moveToPluginTrash: ${absPath} → ${trashAbs}`);
       return trashRel;
     } catch (moveErr) {
-      // Cross-FS fallback (rare for same-watch-root moves, but defensive).
-      try {
-        await IOUtils.copy(absPath, trashAbs);
-        await IOUtils.remove(absPath);
-        Zotero.debug(`[WatchFolder] _moveToPluginTrash: copy+remove fallback for ${absPath} → ${trashAbs}`);
-        return trashRel;
-      } catch (copyErr) {
-        try { await IOUtils.remove(trashAbs, { ignoreAbsent: true }); }
-        catch (_e) { /* best effort */ }
-        Zotero.debug(`[WatchFolder] _moveToPluginTrash: ${absPath} → plugin trash failed: ${copyErr?.message ?? copyErr}`);
-        return null;
-      }
+      Zotero.debug(`[WatchFolder] _moveToPluginTrash: ${absPath} → plugin trash failed (file kept): ${moveErr?.message ?? moveErr}`);
+      return null;
     }
   }
 
   /**
-   * Move a file to the OS trash via nsIFile.moveToTrash().
-   * If the platform doesn't support it (older Gecko, sandboxing), fall back
-   * to a permanent IOUtils.remove with a debug warning.
+   * Move a file to the OS trash via nsIFile.moveToTrash() — only where the
+   * platform provides it. No supported Gecko does (absent from Gecko 115 and
+   * 140, i.e. Zotero 7–10), so today this always throws. It NEVER falls back
+   * to a permanent delete: a throw means the file was left in place and the
+   * caller must treat it as KEPT. Not wired to any disposition today
+   * ('os_trash' is retired); kept for a platform that gains the API.
    *
    * @param {string} path - Absolute file path
+   * @returns {Promise<void>}
+   * @throws {Error} When no OS-trash API exists, or when the trash call fails.
    */
   async _moveToOSTrash(path) {
-    try {
-      if (typeof Components !== 'undefined' && Components.classes && Components.interfaces) {
-        const file = Components.classes['@mozilla.org/file/local;1']
-          .createInstance(Components.interfaces.nsIFile);
-        file.initWithPath(path);
-        if (typeof file.moveToTrash === 'function') {
-          file.moveToTrash();
-          Zotero.debug(`[WatchFolder] Trash sync: moved ${path} to OS trash`);
-          return;
-        }
-      }
-    } catch (e) {
-      Zotero.debug(`[WatchFolder] OS trash failed for ${path}: ${e.message} — falling back to permanent delete`);
+    let file = null;
+    if (typeof Components !== 'undefined' && Components.classes && Components.interfaces) {
+      file = Components.classes['@mozilla.org/file/local;1']
+        .createInstance(Components.interfaces.nsIFile);
+      file.initWithPath(path);
     }
-    // Fallback
-    try {
-      await IOUtils.remove(path);
-      Zotero.debug(`[WatchFolder] Trash sync: fallback permanent delete for ${path}`);
-    } catch (e) {
-      Zotero.debug(`[WatchFolder] Trash sync: fallback delete failed for ${path}: ${e.message}`);
+    if (!file || typeof file.moveToTrash !== 'function') {
+      throw new Error(`OS trash is not available on this platform (no nsIFile.moveToTrash); "${path}" was left in place`);
     }
+    file.moveToTrash(); // a failure throws → propagates; the file stays put
+    Zotero.debug(`[WatchFolder] Trash sync: moved ${path} to OS trash`);
   }
 
   /**

@@ -110,11 +110,10 @@ watch-folder-pref-deletion-ask-label = Ask me each time
 watch-folder-pref-deletion-ask-desc = Show a prompt every time files are removed, so you decide per batch.
 watch-folder-pref-deletion-plugin-trash-label = Move to plugin trash (recoverable)
 watch-folder-pref-deletion-plugin-trash-desc = Move the file into a .zotero-watch-trash folder under your watch root. Fully recoverable, and it stays on the same drive or network share as the original — the safe default.
-watch-folder-pref-deletion-os-trash-label = Move to system trash
-watch-folder-pref-deletion-os-trash-desc = Move the file to your operating system's Trash / Recycle Bin. Recoverable from there, but may not work on network shares or external drives.
 watch-folder-pref-deletion-never-label = Leave the file on disk
 watch-folder-pref-deletion-never-desc = Never touch the source file. Zotero's bin and your watch folder can drift apart, but nothing on disk is ever removed by the plugin.
 watch-folder-pref-deletion-permanent-warn = Your current setting permanently deletes source files with no way to recover them. This is not offered here because it is unsafe as a standing choice.
+watch-folder-pref-deletion-os-trash-warn = Your saved setting "Move to system trash" is no longer available — Zotero can't move files to the system trash. It is treated as "Ask me each time"; pick an option below to replace it.
 watch-folder-pref-deletion-revert = Switch to recoverable plugin trash
 
 # ─── External-deletion disposition (disk → Zotero, Mode 3 only) ───

@@ -260,6 +260,80 @@
     }
 
     /**
+     * Whether to offer the resolver's "Move local … to trash" actions. They
+     * need an OS-trash API that no supported Zotero has (see
+     * suppressionResolver.isOSTrashAvailable), so they are hidden rather than
+     * offered as an action that can only fail. Helper missing/throwing →
+     * hidden (fail-safe).
+     */
+    function _offerOSTrash(resolver) {
+        try {
+            return typeof resolver.isOSTrashAvailable === 'function'
+                && resolver.isOSTrashAvailable() === true;
+        } catch (_e) {
+            return false;
+        }
+    }
+
+    // Plain-words text for resolver refusals that a bare reason code would not
+    // explain (3.1.1: ZW311-DS-01 / DS-02 / DS-04). The resolver's own `error`
+    // (when present) is already user-facing and carries the specifics (paths),
+    // so it wins over this generic text.
+    const RESOLVER_REASON_TEXT = {
+        'linked-file': 'This PDF is a linked file: the copy in your watch folder is the only copy, '
+            + 'so there is no separate Zotero copy to restore it from. Nothing was changed.',
+        'same-file': 'Zotero\'s copy of this attachment is (or may be) the same file as the one in '
+            + 'your watch folder, so restoring one from the other would erase it. Nothing was changed.',
+        'cross-volume': 'The folder is on a different drive than the destination (or the move was not '
+            + 'permitted). Folders are only moved in one step within a drive, so nothing was copied or '
+            + 'deleted and the folder was left where it is. Move it by hand in Finder / File Explorer.',
+        'no-watch-root': 'The watch folder this item belongs to is no longer set up (or could not be '
+            + 'determined), so nothing was moved or changed.',
+        'parent-unresolved': 'The collection for this folder\'s parent folder could not be determined '
+            + '(for example, several collections have that name, differing only in letter case), so the '
+            + 'collection was not re-created. Rename one of them, then try again.',
+    };
+
+    function _resolverFailureText(result) {
+        const r = result || {};
+        if (Object.prototype.hasOwnProperty.call(RESOLVER_REASON_TEXT, r.reason)) {
+            return r.error || RESOLVER_REASON_TEXT[r.reason];
+        }
+        return `${r.reason || ''}${r.error ? '\n' + r.error : ''}`;
+    }
+
+    /**
+     * ` in "<watch folder>"` for a record's prompt text, so the user can tell
+     * which watch folder an item lives in (two folders can hold the same
+     * relative path). '' when the resolver cannot name it (ZW311-DS-04).
+     */
+    function _watchRootSuffix(resolver, record) {
+        try {
+            const root = typeof resolver.watchRootForRecord === 'function'
+                ? resolver.watchRootForRecord(record) : null;
+            return root ? ` in "${root}"` : '';
+        } catch (_e) {
+            return '';
+        }
+    }
+
+    /**
+     * Whether to offer "Discard local edit" for one conflict-blocked record
+     * (ZW311-DS-01). Never for a linked-file attachment: its watch-folder file
+     * IS Zotero's only copy, so "restore from Zotero" would copy the file onto
+     * itself (Gecko truncates it to 0 bytes). Helper missing/throwing → not
+     * offered (fail-safe); the resolver re-checks at action time regardless.
+     */
+    async function _offerDiscardLocal(resolver, record) {
+        try {
+            return typeof resolver.canDiscardLocal === 'function'
+                && (await resolver.canDiscardLocal(record)) === true;
+        } catch (_e) {
+            return false;
+        }
+    }
+
+    /**
      * Iterate through suppressed FileRecords and ask the user what to do
      * for each. Uses Services.prompt.select (an option list) because the
      * 3-button confirmEx caps at 3 buttons but we need 4 actions + skip.
@@ -280,13 +354,14 @@
             return;
         }
 
+        const offerTrash = _offerOSTrash(resolver);
         const ACTIONS = [
             { label: 'Re-add to Zotero sync root',         key: resolver.RESOLUTION_ACTION.REINSTATE },
             { label: 'Keep local file, stop syncing it',   key: resolver.RESOLUTION_ACTION.KEEP_LOCAL },
             { label: 'Move local file to trash',           key: resolver.RESOLUTION_ACTION.TRASH },
             { label: 'Move local file outside watch folder', key: resolver.RESOLUTION_ACTION.MOVE_OUTSIDE },
             { label: 'Skip for now',                       key: null },
-        ];
+        ].filter((a) => offerTrash || a.key !== resolver.RESOLUTION_ACTION.TRASH);
         const labels = ACTIONS.map((a) => a.label);
 
         let i = 0;
@@ -296,7 +371,7 @@
             const ok = Services.prompt.select(
                 window,
                 `Suppressed item ${i} of ${records.length}`,
-                `"${record.localPath}" lost its last Zotero sync-root membership.\n\nWhat do you want to do?`,
+                `"${record.localPath}"${_watchRootSuffix(resolver, record)} lost its last Zotero sync-root membership.\n\nWhat do you want to do?`,
                 labels,
                 out,
             );
@@ -324,7 +399,7 @@
                     Services.prompt.alert(
                         window,
                         'Watch Folder',
-                        `Failed to ${choice.label.toLowerCase()} for "${record.localPath}":\n${result.reason || ''}${result.error ? '\n' + result.error : ''}`,
+                        `Failed to ${choice.label.toLowerCase()} for "${record.localPath}":\n${_resolverFailureText(result)}`,
                     );
                 }
             } catch (e) {
@@ -361,13 +436,14 @@
             return;
         }
 
+        const offerTrash = _offerOSTrash(resolver);
         const ACTIONS = [
             { label: 'Re-create the Zotero collection',           key: resolver.COLLECTION_RESOLUTION_ACTION.REINSTATE },
             { label: 'Keep local folder, stop syncing it',        key: resolver.COLLECTION_RESOLUTION_ACTION.KEEP_LOCAL },
             { label: 'Move local folder to trash',                key: resolver.COLLECTION_RESOLUTION_ACTION.TRASH },
             { label: 'Move local folder outside watch folder',    key: resolver.COLLECTION_RESOLUTION_ACTION.MOVE_OUTSIDE },
             { label: 'Skip for now',                              key: null },
-        ];
+        ].filter((a) => offerTrash || a.key !== resolver.COLLECTION_RESOLUTION_ACTION.TRASH);
         const labels = ACTIONS.map((a) => a.label);
 
         let i = 0;
@@ -377,7 +453,7 @@
             const ok = Services.prompt.select(
                 window,
                 `Suppressed folder ${i} of ${records.length}`,
-                `"${record.localPath}" lost its last Zotero sync-root membership.\n\nWhat do you want to do?`,
+                `"${record.localPath}"${_watchRootSuffix(resolver, record)} lost its last Zotero sync-root membership.\n\nWhat do you want to do?`,
                 labels,
                 out,
             );
@@ -388,7 +464,9 @@
             let opts = {};
             if (choice.key === resolver.COLLECTION_RESOLUTION_ACTION.MOVE_OUTSIDE) {
                 const fp = new FilePicker();
-                fp.init(window, 'Pick destination folder (outside watch folder)', fp.modeGetFolder);
+                // Folders move only in one atomic step within a drive (3.1.1,
+                // ZW311-DS-02) — say so before the user picks.
+                fp.init(window, 'Pick destination folder (outside watch folder, on the same drive)', fp.modeGetFolder);
                 const fpResult = await fp.show();
                 if (fpResult !== fp.returnOK) continue;
                 opts.targetDir = (fp.file && typeof fp.file === 'object' && fp.file.path)
@@ -402,7 +480,7 @@
                     Services.prompt.alert(
                         window,
                         'Watch Folder',
-                        `Failed to ${choice.label.toLowerCase()} for "${record.localPath}":\n${result.reason || ''}${result.error ? '\n' + result.error : ''}`,
+                        `Failed to ${choice.label.toLowerCase()} for "${record.localPath}":\n${_resolverFailureText(result)}`,
                     );
                 }
             } catch (e) {
@@ -416,8 +494,9 @@
     /**
      * Iterate through conflict-blocked FileRecords (local hash drifted from
      * the baseline; mirrorExecutor's conflict gate flipped to CONFLICT_BLOCKED)
-     * and ask the user how to resolve each. No targetDir needed — all three
-     * actions are local-state flips on the tracking record.
+     * and ask the user how to resolve each. No targetDir needed. "Discard
+     * local edit" is offered per record only when the resolver confirms the
+     * attachment has a separate Zotero copy (never for a linked file).
      */
     async function resolveConflicts() {
         const resolver = Zotero.WatchFolder && Zotero.WatchFolder.suppressionResolver;
@@ -444,21 +523,29 @@
             { label: 'Pause syncing this file',                                key: resolver.CONFLICT_RESOLUTION_ACTION.PAUSE_SYNC },
             { label: 'Skip for now',                                           key: null },
         ];
-        const labels = ACTIONS.map((a) => a.label);
 
         let i = 0;
         for (const record of records) {
             i++;
+            // ZW311-DS-01: per record — hidden for a linked file (or when it
+            // cannot be checked), with a one-line reason in the prompt.
+            const offerDiscard = await _offerDiscardLocal(resolver, record);
+            const actions = ACTIONS.filter((a) => offerDiscard
+                || a.key !== resolver.CONFLICT_RESOLUTION_ACTION.DISCARD_LOCAL);
+            const labels = actions.map((a) => a.label);
+            const discardNote = offerDiscard ? ''
+                : '\n\n"Discard local edit" is not offered for this file: it is a linked file '
+                    + '(the copy in your watch folder is the only copy), or its Zotero copy could not be checked.';
             const out = {};
             const ok = Services.prompt.select(
                 window,
                 `Conflict-blocked item ${i} of ${records.length}`,
-                `"${record.localPath}" has a local edit that diverged from the baseline hash.\n\nHow do you want to resolve it?`,
+                `"${record.localPath}"${_watchRootSuffix(resolver, record)} has a local edit that diverged from the baseline hash.\n\nHow do you want to resolve it?${discardNote}`,
                 labels,
                 out,
             );
             if (!ok) break;
-            const choice = ACTIONS[out.value];
+            const choice = actions[out.value];
             if (!choice || !choice.key) continue;
 
             try {
@@ -467,7 +554,7 @@
                     Services.prompt.alert(
                         window,
                         'Watch Folder',
-                        `Failed to ${choice.label.toLowerCase()} for "${record.localPath}":\n${result.reason || ''}${result.error ? '\n' + result.error : ''}`,
+                        `Failed to ${choice.label.toLowerCase()} for "${record.localPath}":\n${_resolverFailureText(result)}`,
                     );
                 }
             } catch (e) {
@@ -483,8 +570,10 @@
      * Replaces the previous read-only display.
      */
     // Toggle the `.wf-sel` highlight (and "✓ current" badge) on the option
-    // card matching `selected`, clearing it from the others. Belt-and-braces
-    // on top of the native radio bullet, so the live choice is unmistakable.
+    // card matching `selected`, clearing it from the others. This is the only
+    // VISIBLE selection state: each <radio> has a data-l10n-id whose value
+    // makes Fluent replace its children with plain label text, so no native
+    // radio bullet renders (the radiogroup's selection only feeds a11y).
     function _markSelectedCard(idPrefix, values, selected) {
         for (const v of values) {
             const el = document.getElementById(idPrefix + v);
@@ -496,7 +585,8 @@
         const radio = document.getElementById('watch-folder-mode-radio');
         if (!radio) return;
         const mode = getPref('mode') || 'mode1';
-        // Only valid modes set the radio; unknown values leave it cleared.
+        // Only valid modes set the radio + highlight a card. An unknown value
+        // highlights no card (the radiogroup keeps whatever Gecko selected).
         if (mode === 'mode1' || mode === 'mode2' || mode === 'mode3') {
             radio.value = mode;
             _markSelectedCard('wf-mode-opt-', ['mode1', 'mode2', 'mode3'], mode);
@@ -604,7 +694,11 @@
     // watchFolder._promptDiskDelete). A 'permanent' value can still arrive via
     // about:config or an old build; refreshDeletionUI() surfaces a revert row
     // in that case.
-    const DELETION_DISPOSITIONS = ['ask', 'plugin_trash', 'os_trash', 'never'];
+    // 'os_trash' is RETIRED (no supported Zotero has an OS-trash API; the old
+    // code silently fell back to a permanent delete). A stale value is treated
+    // as 'ask' at runtime (watchFolder._handleZoteroTrash); the pane shows it
+    // like 'permanent' — no card selected + a notice/switch row.
+    const DELETION_DISPOSITIONS = ['ask', 'plugin_trash', 'never'];
 
     function getDiskDeleteOnTrashPref() {
         return getPref('diskDeleteOnTrash') || 'plugin_trash';
@@ -625,18 +719,29 @@
 
         const current = getDiskDeleteOnTrashPref();
         const radio = document.getElementById('watch-folder-deletion-radio');
-        if (radio && DELETION_DISPOSITIONS.includes(current)) radio.value = current;
-        // When current === 'permanent', no card carries wf-sel (it isn't in the
-        // grid) and the warn/revert row is revealed instead.
+        if (radio) {
+            if (DELETION_DISPOSITIONS.includes(current)) radio.value = current;
+            // Off-grid ('permanent', the retired 'os_trash', anything unknown):
+            // clear explicitly. Gecko's radiogroup selects index 0 ("Ask me
+            // each time") on connect when it has no value, and `radio.value =
+            // ''` would NOT clear that — it only selects a matching radio.
+            else radio.selectedItem = null;
+        }
+        // When current === 'permanent' or the retired 'os_trash', no card
+        // carries wf-sel (neither is in the grid) and that value's
+        // warn/notice row is revealed instead.
         _markSelectedCard('wf-deletion-opt-', DELETION_DISPOSITIONS, current);
 
         const warn = document.getElementById('watch-folder-deletion-permanent-warn');
         if (warn) warn.hidden = current !== 'permanent';
+        const osTrashWarn = document.getElementById('watch-folder-deletion-os-trash-warn');
+        if (osTrashWarn) osTrashWarn.hidden = current !== 'os_trash';
     }
 
     /**
      * Persist a deletion disposition. Rejects any value not in
-     * DELETION_DISPOSITIONS — notably 'permanent', which the UI never offers.
+     * DELETION_DISPOSITIONS — notably 'permanent', which the UI never offers,
+     * and the retired 'os_trash'.
      */
     function changeDiskDeleteOnTrash(value) {
         if (!DELETION_DISPOSITIONS.includes(value)) return;
@@ -986,9 +1091,11 @@
                 ? document.createXULElement('button')
                 : document.createElement('button');
             if (btn.setAttribute) btn.setAttribute('label', 'Stop tracking');
-            // Pass the STRING localPath — the resolver requires a string and
-            // rejects a record object with {ok:false, reason:'invalid-path'}.
-            btn.addEventListener('command', () => { stopTrackingMissing(path); });
+            // Hand over the row's record (stopTrackingMissing extracts the
+            // STRING localPath the resolver requires, plus its mappingId so a
+            // same-named file of another watch folder is never forgotten).
+            const target = (entry && typeof entry === 'object') ? entry : path;
+            btn.addEventListener('command', () => stopTrackingMissing(target));
             row.appendChild(btn);
 
             list.appendChild(row);
@@ -999,6 +1106,20 @@
      * Stop tracking a missing file via the tracking-only resolver
      * stopTrackingMissing (provided by another module). Guarded by typeof.
      */
+
+    /**
+     * Call the resolver's stopTrackingMissing for one localPath, passing the
+     * record's `mappingId` when known (ZW311-DS-04): two watch folders can
+     * track the same relative path, and without it the resolver forgets the
+     * 'legacy' folder's record instead.
+     */
+    function _callStopTracking(resolver, path, entry) {
+        const mappingId = entry && typeof entry === 'object' && typeof entry.mappingId === 'string'
+            ? entry.mappingId : '';
+        return mappingId
+            ? resolver.stopTrackingMissing(path, { mappingId })
+            : resolver.stopTrackingMissing(path);
+    }
     async function stopTrackingMissing(pathOrEntry) {
         const resolver = Zotero.WatchFolder && Zotero.WatchFolder.suppressionResolver;
         if (!resolver || typeof resolver.stopTrackingMissing !== 'function') {
@@ -1015,7 +1136,7 @@
             return;
         }
         try {
-            const result = await resolver.stopTrackingMissing(path);
+            const result = await _callStopTracking(resolver, path, pathOrEntry);
             if (result && result.ok === false) {
                 Services.prompt.alert(window, 'Watch Folder',
                     `Could not stop tracking: ${result.reason || ''}${result.error ? '\n' + result.error : ''}`);
@@ -1048,25 +1169,25 @@
             await refreshMissingFilesDisplay();
             return;
         }
-        const paths = entries
-            .map((e) => (typeof e === 'string') ? e : (e && (e.localPath || e.path)))
-            .filter((p) => typeof p === 'string' && p);
+        const targets = entries
+            .map((e) => ({ entry: e, path: (typeof e === 'string') ? e : (e && (e.localPath || e.path)) }))
+            .filter((t) => typeof t.path === 'string' && t.path);
         const proceed = Services.prompt.confirm(window, 'Watch Folder',
-            `Stop tracking all ${paths.length} file(s) removed from disk?\n\n`
+            `Stop tracking all ${targets.length} file(s) removed from disk?\n\n`
             + 'They stay in Zotero — this only makes the plugin forget them so they '
             + 'stop appearing here. This cannot be undone (re-adding the files to the '
             + 'watch folder would re-import them).');
         if (!proceed) return;
         let failed = 0;
-        for (const path of paths) {
+        for (const { entry, path } of targets) {
             try {
-                const result = await resolver.stopTrackingMissing(path);
+                const result = await _callStopTracking(resolver, path, entry);
                 if (result && result.ok === false) failed++;
             } catch (_e) { failed++; }
         }
         if (failed > 0) {
             Services.prompt.alert(window, 'Watch Folder',
-                `Stopped tracking ${paths.length - failed} of ${paths.length} file(s); ${failed} could not be cleared.`);
+                `Stopped tracking ${targets.length - failed} of ${targets.length} file(s); ${failed} could not be cleared.`);
         }
         await refreshMissingFilesDisplay();
     }
@@ -1502,8 +1623,9 @@
     /**
      * Refresh the trashed-folders row count. Reads from
      * `Zotero.WatchFolder.suppressionResolver.listTrashedFolders()` which
-     * lists top-level dirs inside `.zotero-watch-trash/` (folders that
-     * mirrorExecutor.deleteFolder moved out of the watch root in Mode 3).
+     * lists top-level dirs inside `.zotero-watch-trash/` of every active
+     * watch folder (folders that mirrorExecutor.deleteFolder moved out of a
+     * watch root in Mode 3).
      */
     async function refreshTrashedFoldersDisplay() {
         const row = document.getElementById('watch-folder-trashed-folders-row');
@@ -1555,10 +1677,13 @@
         for (const entry of entries) {
             i++;
             const out = {};
+            // Entries come from EVERY watch folder's plugin trash (ZW311-DS-04);
+            // each restores into its own folder, so name it.
+            const where = entry.watchRoot ? `the watch folder "${entry.watchRoot}"` : 'the sync root';
             const ok = Services.prompt.select(
                 window,
                 `Trashed folder ${i} of ${entries.length}`,
-                `"${entry.name}" is in the plugin trash.\n\nRestore it to "${entry.originalName}" under the sync root?`,
+                `"${entry.name}" is in the plugin trash.\n\nRestore it to "${entry.originalName}" in ${where}?`,
                 labels,
                 out,
             );
@@ -1571,7 +1696,7 @@
                     Services.prompt.alert(
                         window,
                         'Watch Folder',
-                        `Failed to restore "${entry.name}": ${result.reason || ''}${result.error ? '\n' + result.error : ''}`,
+                        `Failed to restore "${entry.name}": ${_resolverFailureText(result)}`,
                     );
                 } else if (result.warning) {
                     Services.prompt.alert(

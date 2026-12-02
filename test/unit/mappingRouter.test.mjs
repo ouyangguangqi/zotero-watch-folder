@@ -20,7 +20,7 @@ vi.mock('../../content/mappings.mjs', () => ({
 vi.mock('../../content/canonicalPath.mjs', () => ({
   // Real-equivalent: virtual tree rows carry a non-'C' treeViewID marker.
   isSpecialCollection: (c) =>
-    typeof c?.treeViewID === 'string' && c.treeViewID.length > 0 && 'DUTPSFL'.includes(c.treeViewID[0]),
+    typeof c?.treeViewID === 'string' && c.treeViewID.length > 0 && c.treeViewID[0] !== 'C',
 }));
 
 import { mappingForCollection, mappingForItem } from '../../content/mappingRouter.mjs';

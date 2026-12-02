@@ -55,9 +55,10 @@ let _coordinator = null;
 let _store = null;
 
 /**
- * Promise chain that serializes notifier callbacks. Zotero's notifier
- * fires events as fire-and-forget (it ignores our returned promise), so
- * back-to-back emissions (e.g. a modify on a collection followed by an
+ * Promise chain that serializes notifier callbacks. Note: Zotero 7–10's
+ * notifier AWAITS the promise notify() returns, inside the commit of the
+ * save that triggered it (xpcom/notifier.js) — so the plugin's own saves see
+ * their echo processed before saveTx() resolves. Back-to-back emissions (e.g. a modify on a collection followed by an
  * add burst on its items) would otherwise interleave through the async
  * `collectionKeyToRelativePath` / `getCollectionRecord` chain and read
  * an inconsistent store snapshot. The chain forces each notify to wait

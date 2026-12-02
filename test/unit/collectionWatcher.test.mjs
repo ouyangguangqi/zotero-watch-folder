@@ -44,8 +44,13 @@ function makeCollectionRegistry(collections) {
     return c;
   });
   Zotero.Collections.get = vi.fn((id) => byID.get(id) ?? null);
-  Zotero.Collections.getByParent = vi.fn((parentID, libraryID) =>
-    collections.filter((c) => c.parentID === parentID && c.libraryID === libraryID),
+  // Zotero's real signature is getByParent(parentCollectionID, recursive,
+  // includeTrashed) — the 2nd arg is NOT a libraryID.
+  const childrenOf = (parentID) => collections.filter((c) => c.parentID === parentID);
+  const descendantsOf = (parentID) =>
+    childrenOf(parentID).flatMap((c) => [c, ...descendantsOf(c.id)]);
+  Zotero.Collections.getByParent = vi.fn((parentID, recursive) =>
+    recursive ? descendantsOf(parentID) : childrenOf(parentID),
   );
   return { byID, byKey };
 }
