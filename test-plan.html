@@ -510,7 +510,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <h3>I want to organize PDFs into subfolders on disk</h3>
       <p class="voice">I create <code>Methods/</code> in my watch folder and drag some PDFs into it. I want a matching Zotero subcollection.</p>
       <div class="row"><span class="label">I want to</span><span class="body">Subfolders to drive Zotero's collection tree.</span></div>
-      <div class="row expected"><span class="label">What should happen</span><span class="body">The moment I create a subfolder (or move files into one), a matching collection appears in Zotero. Top-level subfolders become top-level collections; nested subfolders produce nested collections. Items get filed in the matching collection. Empty subfolders create empty collections.</span></div>
+      <div class="row expected"><span class="label">What should happen</span><span class="body">The moment I create a subfolder (or move files into one), a matching collection appears in Zotero. Top-level subfolders become top-level collections; nested subfolders produce nested collections. Items get filed in the matching collection. Empty subfolders create empty collections. Each folder level matches the collection of that name <em>directly</em> under the level above: a PDF in <code>Research/Methods/</code> lands in <code>Research › Methods</code>, never in a same-named collection deeper down such as <code>Research › Archive › Methods</code>.</span></div>
       <div class="row offnote"><span class="label">If it looks off</span><span class="body">Collection isn't appearing → confirm the subfolder is under the watch root (not its parent or sibling). Special folders (like <code>.zotero-watch-trash/</code> and <code>imported/</code>) are reserved and skipped.</span></div>
       <div class="ref"><b>Covers:</b> ADD.2, ADD.3</div>
     </div>
@@ -530,7 +530,8 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <h3>I want to rename a subcollection in Zotero</h3>
       <p class="voice">I rename <code>Methods</code> to <code>Methodology</code> in Zotero. The disk folder should follow.</p>
       <div class="row"><span class="label">I want to</span><span class="body">Both sides to keep agreeing without me doing anything else.</span></div>
-      <div class="row expected"><span class="label">What should happen</span><span class="body">In Mode 2 or Mode 3, the disk folder gets renamed atomically. The tracked paths inside (FileRecords) get rewritten to match.</span></div>
+      <div class="row expected"><span class="label">What should happen</span><span class="body">In Mode 2 or Mode 3, the disk folder gets renamed atomically. The tracked paths inside (FileRecords) get rewritten to match. A rename that only changes letter case (<code>methods</code> → <code>Methods</code>) is mirrored too — on a case-insensitive disk (the macOS and Windows default) in two steps through a temporary name.</span></div>
+      <div class="row offnote"><span class="label">If it looks off</span><span class="body">Folder didn't rename → a folder with the new name already exists on disk, or the move would have to cross drives (folders are only ever renamed in one step, never copied). The plugin refuses rather than merge, overwrite or copy and adds an entry to the Sync warnings; rename the folder by hand.</span></div>
       <div class="ref"><b>Covers:</b> REN.1</div>
     </div>
 
@@ -539,7 +540,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <h3>I want to rename a subfolder on disk</h3>
       <p class="voice">I rename <code>Methods</code> to <code>Methodology</code> in my file manager.</p>
       <div class="row"><span class="label">I want to</span><span class="body">The matching Zotero collection to rename.</span></div>
-      <div class="row expected"><span class="label">What should happen</span><span class="body">On the next scan, the Zotero collection gets renamed (same key, new name). All tracked files inside follow. Works in all three modes.</span></div>
+      <div class="row expected"><span class="label">What should happen</span><span class="body">On the next scan, the Zotero collection gets renamed (same key, new name). All tracked files inside follow. Works in all three modes. The folder you renamed — including any files the plugin doesn't track — is left exactly as you made it.</span></div>
       <div class="ref"><b>Covers:</b> RENAME.1</div>
     </div>
 
@@ -549,7 +550,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <p class="voice">A paper I categorized as "Methods" should really be in "Theory". I drag it across in Zotero.</p>
       <div class="row"><span class="label">I want to</span><span class="body">Its file to follow on disk.</span></div>
       <div class="row expected"><span class="label">What should happen</span><span class="body">In Mode 2 or Mode 3, the file moves on disk to the new collection's subfolder. The old location is empty afterward. Items that live in multiple collections at once keep one "canonical" location (usually the first one) and that's where the file lives.</span></div>
-      <div class="row offnote"><span class="label">If it looks off</span><span class="body">File didn't move → confirm you're running Mode 2 or 3. The whole library is in scope; no separate "sync root" scoping applies.</span></div>
+      <div class="row offnote"><span class="label">If it looks off</span><span class="body">File didn't move → confirm you're running Mode 2 or 3. The whole library is in scope; no separate "sync root" scoping applies. If a file with the same name already sits in the destination folder (or is tracked for another item), the plugin refuses instead of overwriting — check the Sync warnings.</span></div>
       <div class="ref"><b>Covers:</b> MEM.1</div>
     </div>
 
@@ -613,7 +614,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <h3>I accidentally trashed a paper in Zotero</h3>
       <p class="voice">I right-clicked → Move to Trash without thinking.</p>
       <div class="row"><span class="label">I want to</span><span class="body">Get it back, including the file on disk.</span></div>
-      <div class="row expected"><span class="label">What should happen (Mode 3, default settings)</span><span class="body">A dialog asks: Plugin trash (recoverable, default) / OS trash / Permanent / Keep on disk. "Keep" leaves the file alone. "Plugin trash" moves it to <code>.zotero-watch-trash/</code> — restore by un-trashing the attachment in Zotero later.</span></div>
+      <div class="row expected"><span class="label">What should happen (Mode 3, default settings)</span><span class="body">A dialog asks: Move to plugin trash (recoverable, default) / Keep on disk / Delete permanently. "Keep" leaves the file alone. "Plugin trash" moves it to <code>.zotero-watch-trash/</code> — restore by un-trashing the attachment in Zotero later. If the move into the plugin trash can't complete, the file stays where it is (with a warning) — it is never deleted instead.</span></div>
       <div class="row alt"><span class="label">In Mode 1 or 2</span><span class="body">File stays on disk untouched. Item goes to the Bin. Restore the item in Zotero; the file is unaffected.</span></div>
       <div class="ref"><b>Covers:</b> S.5, ZA.1, P1.11</div>
     </div>
@@ -651,7 +652,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <h3>I annotated a PDF — will the sync clobber my annotations?</h3>
       <p class="voice">I opened a paper in my PDF reader and added notes. Now the file's hash on disk is different from what Zotero thinks it should be.</p>
       <div class="row"><span class="label">I want to</span><span class="body">Be warned. Don't silently overwrite my edits.</span></div>
-      <div class="row expected"><span class="label">What should happen</span><span class="body">Any sync operation that would move or overwrite the file refuses. The FileRecord state flips to "conflict-blocked" and shows up in the prefs pane under conflicts. You resolve via the prefs UI: re-stamp the new content as the baseline / discard the local changes / pause sync for this file.</span></div>
+      <div class="row expected"><span class="label">What should happen</span><span class="body">Any sync operation that would move or overwrite the file refuses. The FileRecord state flips to "conflict-blocked" and shows up in the prefs pane under conflicts. You resolve via the prefs UI: re-stamp the new content as the baseline / discard the local changes / pause sync for this file. "Discard" isn't offered for a linked PDF: the file in your watch folder is Zotero's only copy, so there is nothing to restore it from.</span></div>
       <div class="ref"><b>Covers:</b> CONF.1</div>
     </div>
 
@@ -660,7 +661,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <h3>I removed an item from all of its collections</h3>
       <p class="voice">I cleaned up the categorization in Zotero and now an item isn't in any collection — it's essentially Unfiled. What happened to its file on disk?</p>
       <div class="row"><span class="label">I want to</span><span class="body">My file to stay on disk. Don't delete things just because I reorganized.</span></div>
-      <div class="row expected"><span class="label">What should happen</span><span class="body">The file stays on disk. The FileRecord flips to "out-of-scope-suppressed." A "Suppressed items" row appears in prefs. From there I can: re-instate (put back), keep local (stop syncing but keep the file), trash, or move outside the watch root.</span></div>
+      <div class="row expected"><span class="label">What should happen</span><span class="body">The file stays on disk. The FileRecord flips to "out-of-scope-suppressed." A "Suppressed items" row appears in prefs. From there I can: re-instate (put back), keep local (stop syncing but keep the file), or move it outside the watch root. There is no "move to trash" choice — Zotero can't move files to the system trash, so the plugin doesn't offer an action that could only fail.</span></div>
       <div class="ref"><b>Covers:</b> SUPP.1</div>
     </div>
 
@@ -696,7 +697,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <h3>I'm restoring a file but a different file is at that path now</h3>
       <p class="voice">Between trashing the file and restoring it, a different file with the same name landed at the canonical path.</p>
       <div class="row"><span class="label">I want to</span><span class="body">Not lose either file. Don't overwrite.</span></div>
-      <div class="row expected"><span class="label">What should happen</span><span class="body">The restore lands at <code>&lt;name&gt;.restored.&lt;timestamp&gt;.&lt;ext&gt;</code>. The existing file is unchanged. Both are now tracked.</span></div>
+      <div class="row expected"><span class="label">What should happen</span><span class="body">The restore lands at <code>&lt;name&gt;.restored.&lt;timestamp&gt;.&lt;ext&gt;</code>. The existing file is unchanged. Both are now tracked. If that name is taken too (or can't be checked), the file stays in the plugin trash and a warning says so — nothing is overwritten.</span></div>
       <div class="ref"><b>Covers:</b> RST.6</div>
     </div>
 
@@ -792,7 +793,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <h3>I want a different default for what happens when I trash in Zotero</h3>
       <p class="voice">I don't want to be asked every time. I want trashes to always go to plugin trash (recoverable).</p>
       <div class="row"><span class="label">I want to</span><span class="body">Pre-set the action so the dialog doesn't show.</span></div>
-      <div class="row expected"><span class="label">What should happen</span><span class="body">Change <code>diskDeleteOnTrash</code> to one of: <code>plugin_trash</code> (recoverable), <code>os_trash</code>, <code>permanent</code>, <code>never</code>, or <code>ask</code> (the default, shows the dialog).</span></div>
+      <div class="row expected"><span class="label">What should happen</span><span class="body">In Settings → Deletions, pick <em>Move to plugin trash</em> (<code>plugin_trash</code>, recoverable), <em>Leave the file on disk</em> (<code>never</code>), or <em>Ask me each time</em> (<code>ask</code>, the default, shows the dialog). <code>permanent</code> is never offered as a standing choice (about:config only; Settings then shows a warning with a switch-back button). The old "Move to system trash" (<code>os_trash</code>) is retired — Zotero has no system-trash API, so it never worked (earlier versions deleted the file permanently instead). A saved <code>os_trash</code> now behaves like <code>ask</code>, and Settings shows a notice until you pick another option.</span></div>
       <div class="ref"><b>Covers:</b> P1.11</div>
     </div>
 
@@ -883,7 +884,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
 <footer>
   <div class="wrap-wide">
     <div class="row">
-      <div><b>Zotero Watch Folder — what to try, what should happen</b> · v3.1.0 · Covers Zotero 7, 8, 9 · Last updated 2026-07-26</div>
+      <div><b>Zotero Watch Folder — what to try, what should happen</b> · v3.1.1 · Covers Zotero 7, 8, 9, 10 · Last updated 2026-12-02</div>
       <ul>
         <li><a href="index.html">Back to overview</a></li>
         <li><a href="https://github.com/josesiqueira/zotero-watch-folder">GitHub</a></li>

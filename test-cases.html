@@ -343,13 +343,13 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
         <div class="label">✓ Inclusion</div>
         <h2>Things the plugin acts on</h2>
         <p>Files arriving, items being added or moved, restores after a trash, baseline reconciles. The plugin <em>does</em> something visible — imports, copies, renames, mkdirs, recovers.</p>
-        <div class="ct">29 cases</div>
+        <div class="ct">32 cases</div>
       </div>
       <div class="summary-card no">
         <div class="label">✕ Exclusion</div>
         <h2>Things the plugin refuses</h2>
-        <p>Duplicates, wrong file types, files in reserved dirs, deletes that shouldn't propagate, conflicts, bulk operations needing confirmation, items outside scope. The plugin <em>holds back</em>.</p>
-        <div class="ct">33 cases</div>
+        <p>Duplicates, wrong file types, files in reserved dirs, deletes that shouldn't propagate, conflicts, bulk operations needing confirmation, items outside scope, moves onto a path that's already taken or across drives. The plugin <em>holds back</em>.</p>
+        <div class="ct">42 cases</div>
       </div>
     </div>
 
@@ -374,7 +374,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
     <!-- INCLUSION COLUMN                                                -->
     <!-- ============================================================== -->
     <div class="column ok" id="inclusion">
-      <h3><span class="glyph">✓</span>Inclusion<span class="count">29 cases</span></h3>
+      <h3><span class="glyph">✓</span>Inclusion<span class="count">32 cases</span></h3>
 
       <div class="case">
         <div class="case-id">I.1 <span class="mode-tag all">ALL</span></div>
@@ -388,6 +388,14 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
         <h4>File dropped in a subfolder</h4>
         <p class="when">A new PDF appears in <code>WatchFolder/X/Y/</code>.</p>
         <p class="then">Collections <code>X</code> and <code>Y</code> are created in the library (top-level and nested respectively). Item filed in the leaf collection.</p>
+      </div>
+
+      <div class="case">
+        <div class="case-id">I.2a <span class="mode-tag all">ALL</span></div>
+        <h4>Subfolder → the direct child collection of that name</h4>
+        <p class="when">A new PDF appears in <code>WatchFolder/Research/Methods/</code> and the library also has a same-named collection deeper in the tree, e.g. <code>Research › Archive › Methods</code>.</p>
+        <p class="then">Filed in <code>Research › Methods</code> (created if missing). Each folder level is matched only against the collections <em>directly</em> under the level above, so a same-named collection elsewhere in the subtree is never picked. Names are compared the way Zotero stores them (outer spaces ignored, accented letters in either Unicode form), so a folder made in Finder — e.g. <code>Études</code> — reuses the existing collection instead of creating another.</p>
+        <p class="note">Fixed in v3.1.1 — earlier versions could file it into the deeper collection when its branch sorted first, and created a new duplicate collection for every import into an accented folder made in Finder.</p>
       </div>
 
       <div class="case">
@@ -409,13 +417,15 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
         <h4>Zotero collection renamed</h4>
         <p class="when">A tracked collection (anywhere in the library) is renamed in Zotero.</p>
         <p class="then">Matching disk folder is renamed atomically. Child file records' paths are rewritten.</p>
+        <p class="note">Refused — nothing moves, a warning explains — when a folder with the new name already exists on disk, the new path is still tracked for another collection (E.34), or the move would cross drives (E.40). A rename that only changes the letter case is mirrored too (E.36).</p>
       </div>
 
       <div class="case">
         <div class="case-id">I.6 <span class="mode-tag all">ALL</span></div>
         <h4>Disk subfolder renamed</h4>
         <p class="when">A tracked disk subfolder is renamed.</p>
-        <p class="then">Matching Zotero collection renamed (same key, new name). Works in all three modes.</p>
+        <p class="then">Matching Zotero collection renamed (same key, new name). Works in all three modes. The renamed folder itself — and any untracked files in it — is never touched.</p>
+        <p class="note">Fixed in v3.1.1: in Mode 2/3, Zotero's report of that collection rename could make v3.1.0 "roll back" by deleting the renamed folder (E.35).</p>
       </div>
 
       <div class="case">
@@ -423,6 +433,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
         <h4>Item moved between Zotero collections</h4>
         <p class="when">A tracked item is added to (or moved between) library collections.</p>
         <p class="then">The file follows on disk. Canonical-collection rule picks the location when an item belongs to multiple collections.</p>
+        <p class="note">Refused with a warning — nothing overwritten — if a file already exists at the destination or that path is tracked for another item (E.34).</p>
       </div>
 
       <div class="case">
@@ -494,6 +505,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
         <h4>Restore collision handled with suffix</h4>
         <p class="when">A restore would land at a path occupied by a different file.</p>
         <p class="then">Restore writes to <code>&lt;name&gt;.restored.&lt;ms&gt;.&lt;ext&gt;</code>. Existing file is left alone.</p>
+        <p class="note">If the suffixed name is taken too (or can't be checked), the file stays in <code>.zotero-watch-trash/</code> and a warning says so; its tombstone is kept for a later retry. Nothing is overwritten.</p>
       </div>
 
       <div class="case">
@@ -501,6 +513,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
         <h4>Folder restored from plugin trash</h4>
         <p class="when">User clicks "Restore folders…" in prefs and picks a trashed dir.</p>
         <p class="then">Folder moved back from <code>.zotero-watch-trash/</code>. Zotero collection re-created. FileRecords re-attached.</p>
+        <p class="note">If the original location is occupied the folder comes back as <code>&lt;name&gt;.restored.&lt;ms&gt;</code>; if that is occupied too (or can't be checked), the folder stays in plugin trash and the restore reports why. Nothing is overwritten.</p>
       </div>
 
       <div class="case">
@@ -601,7 +614,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
     <!-- EXCLUSION COLUMN                                                -->
     <!-- ============================================================== -->
     <div class="column no" id="exclusion">
-      <h3><span class="glyph">✕</span>Exclusion<span class="count">33 cases</span></h3>
+      <h3><span class="glyph">✕</span>Exclusion<span class="count">42 cases</span></h3>
 
       <div class="case">
         <div class="case-id">E.1 <span class="mode-tag all">ALL</span></div>
@@ -677,7 +690,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
         <div class="case-id">E.11 <span class="mode-tag m2">M2</span><span class="mode-tag m3">M3</span></div>
         <h4>Last library collection removed</h4>
         <p class="when">An item is removed from its only library collection (leaving it Unfiled or with no tracked path).</p>
-        <p class="then">File stays on disk. State flips to <code>out-of-scope-suppressed</code>. User resolves via prefs: Re-instate / Keep local / Trash / Move outside.</p>
+        <p class="then">File stays on disk. State flips to <code>out-of-scope-suppressed</code>. User resolves via prefs: Re-instate / Keep local / Move outside (no Trash action — see E.39).</p>
       </div>
 
       <div class="case">
@@ -697,8 +710,9 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <div class="case">
         <div class="case-id">E.14 <span class="mode-tag all">ALL</span></div>
         <h4>Special / virtual Zotero collections</h4>
-        <p class="when">Trash, Duplicates, Unfiled, My Publications, saved searches.</p>
-        <p class="then">Filtered out by <code>isSpecialCollection</code>. Never used as a canonical collection or a sync target.</p>
+        <p class="when">Trash, Duplicates, Unfiled, Recently Read, Retracted Items, My Publications, saved searches, feeds, library and group header rows.</p>
+        <p class="then">Never used as a canonical collection or a sync target. Only real collections are enumerated (Zotero's collection APIs never return these views), and <code>isSpecialCollection</code> also treats anything whose tree id doesn't start with <code>C</code> (a real collection) as virtual — including views a future Zotero adds.</p>
+        <p class="note">v3.1.1 replaced a fixed list of markers (which missed Recently Read, Retracted Items and header rows) with this "only <code>C</code> is real" rule.</p>
       </div>
 
       <div class="case">
@@ -810,7 +824,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
       <div class="case">
         <div class="case-id">E.30 <span class="mode-tag all">ALL</span></div>
         <h4>Special views never mirrored</h4>
-        <p class="when">Zotero's Trash/Bin, Duplicates, Unfiled view, saved searches, and My Publications view are present in the library.</p>
+        <p class="when">Zotero's Trash/Bin, Duplicates, Unfiled view, Recently Read, Retracted Items, saved searches, and My Publications view are present in the library.</p>
         <p class="then">Filtered out by <code>isSpecialCollection</code>. None of these views is ever turned into a watch-folder subfolder, used as a delete target, or treated as a canonical collection. No disk folder is created for them.</p>
       </div>
 
@@ -835,6 +849,76 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
         <p class="then">A one-time acknowledgement is required before any deletion proceeds. If no UI is available (headless context), the deletion is refused entirely — the gate is fail-closed, never fail-open.</p>
       </div>
 
+      <div class="case">
+        <div class="case-id">E.34 <span class="mode-tag m2">M2</span><span class="mode-tag m3">M3</span></div>
+        <h4>Mirror move onto an occupied path</h4>
+        <p class="when">A collection rename/move or an item move in Zotero would move a folder or file to a path that already exists on disk (another folder, another item's same-named file, an untracked file), or that is still tracked for another collection or attachment.</p>
+        <p class="then">Refused before anything is touched: nothing is moved, overwritten, merged or nested, and tracking is unchanged. A conflict warning names both paths and what to fix — rename or move one of them, or resolve the other tracked entry — then retry.</p>
+        <p class="note">Every mirror move is a single step after a read-only check — one atomic rename for a folder, one no-overwrite move for a file — with no copy fallback and no cleanup delete. A destination inside the folder being moved, or a path whose existence can't be checked, is refused the same way. Neither blocks a move: an item's own older record, nor a leftover record of a collection that was trashed or now lives elsewhere (its folder gone) — that record is re-pointed or dropped (tracking only, nothing on disk).</p>
+      </div>
+
+      <div class="case">
+        <div class="case-id">E.35 <span class="mode-tag m2">M2</span><span class="mode-tag m3">M3</span></div>
+        <h4>Already moved on disk (e.g. a folder renamed in Finder)</h4>
+        <p class="when">You rename or move a tracked folder or file in Finder / Explorer. The plugin updates Zotero to match, and Zotero reports that change back as a move whose source is already gone and whose destination already exists.</p>
+        <p class="then">Treated as already done: no disk action, no tracking change, no warning. The renamed folder — including files the plugin doesn't track — is left exactly as you made it. If neither the old nor the new path exists, nothing changes and a missing-file warning is recorded.</p>
+        <p class="note">Fixed in v3.1.1: in v3.1.0 this echo could "roll back" by deleting the renamed folder.</p>
+      </div>
+
+      <div class="case">
+        <div class="case-id">E.36 <span class="mode-tag all">ALL</span></div>
+        <h4>Case-only rename on a case-insensitive disk — no duplicate, no copy</h4>
+        <p class="when">A folder or collection is renamed so that only its letter case changes (<code>methods</code> → <code>Methods</code>) — in Zotero or in Finder / Explorer — and the watch folder is on a case-insensitive volume (the macOS and Windows default), where both spellings name one folder.</p>
+        <p class="then">Renamed in Zotero (Mode 2/3): the folder is renamed on disk in two steps through a unique temporary name (<code>methods.wf-case-&lt;ms&gt;</code>) — never copied, nothing deleted; if the second step fails it is renamed back (or, if even that fails, left intact under the temporary name, which the warning names). Renamed in Finder: the collection takes the new spelling, and Zotero's echo of that rename finds the folder already spelled the new way — no disk action, every file kept. On macOS and Windows a folder whose name differs only in letter case from an existing collection maps to that collection instead of creating a duplicate; if two collections there differ only by case, neither is picked and nothing is created (the file is skipped).</p>
+        <p class="note">Still refused with a warning (rename by hand): a file move that differs only in letter case, or a path whose parent folder still has its old spelling. On a case-sensitive volume a case-only rename is an ordinary one-step rename.</p>
+      </div>
+
+      <div class="case">
+        <div class="case-id">E.37 <span class="mode-tag m3">M3</span></div>
+        <h4>Saved "Move to system trash" setting (<code>os_trash</code>)</h4>
+        <p class="when"><code>diskDeleteOnTrash</code> still holds the retired <code>os_trash</code> value (from an older version or about:config) and an item is trashed in Zotero.</p>
+        <p class="then">Treated as <code>ask</code>: the trash dialog appears and only the choice made there is carried out. With no UI to ask, the file is kept (suppressed) — never a silent delete. Settings shows a notice with a "Switch to recoverable plugin trash" button.</p>
+        <p class="note">Zotero has no system-trash API, so <code>os_trash</code> never worked — earlier versions silently deleted the file permanently instead. The option was removed from Settings in v3.1.1.</p>
+      </div>
+
+      <div class="case">
+        <div class="case-id">E.38 <span class="mode-tag m3">M3</span></div>
+        <h4>Plugin-trash move can't complete → file kept</h4>
+        <p class="when">An item is trashed in Zotero with plugin trash chosen, but its file can't be moved into <code>.zotero-watch-trash/</code> (the slot and its timestamped fallback are both taken, the path can't be checked, or the move fails).</p>
+        <p class="then">The file stays where it is and its record is suppressed (no re-import); a warning says it could not be moved to the plugin trash. No fallback to another disposal method, no delete, no tombstone.</p>
+      </div>
+
+      <div class="case">
+        <div class="case-id">E.39 <span class="mode-tag m2">M2</span><span class="mode-tag m3">M3</span></div>
+        <h4>Resolver: no system trash, no overwrite</h4>
+        <p class="when">You resolve a suppressed file or folder from Settings.</p>
+        <p class="then">The choices are re-add to Zotero (re-create the collection, for a folder), keep local and stop syncing, move outside the watch folder, or skip — "Move to trash" isn't offered, because no supported Zotero can move files to the system trash (a trash resolution requested anyway keeps the file or folder, leaves its record untouched, and says so). "Move outside" refuses — item kept, warning — when something with the same name already exists at the target; it never overwrites, and a folder is never moved to another drive (E.40).</p>
+      </div>
+
+      <div class="case">
+        <div class="case-id">E.40 <span class="mode-tag m2">M2</span><span class="mode-tag m3">M3</span></div>
+        <h4>Folder moves never cross drives</h4>
+        <p class="when">A folder would have to move to another drive or volume: a mirror rename/move (or a Mode 3 move into the plugin trash) whose destination is on a different volume, "Move outside watch folder" for a suppressed folder to a folder on another drive, or "Restore folders…" from the plugin trash.</p>
+        <p class="then">Not moved: the folder and every file in it stay exactly where they are, nothing is copied or deleted, tracking is unchanged, and a warning says the move would have had to cross drives (or that the system refused the rename) — move it by hand in Finder / File Explorer. A folder only ever moves with one atomic rename: all of it or none of it.</p>
+        <p class="note">Fixed in v3.1.1: earlier versions moved folders with the system's own move, which across drives copies what it can, silently skips any file it fails to copy (disk full, too big for FAT32, unreadable), then deletes the whole source folder. Single files may still move across drives — the original is removed only after a complete copy.</p>
+      </div>
+
+      <div class="case">
+        <div class="case-id">E.41 <span class="mode-tag m2">M2</span><span class="mode-tag m3">M3</span></div>
+        <h4>"Discard local edit" never restores a file from itself</h4>
+        <p class="when">You resolve a conflict-blocked PDF (edited on disk since the last sync) whose Zotero attachment is a linked file — Zotero only points at the copy in your watch folder — or whose Zotero copy is (or may be) the same file as the watch-folder copy.</p>
+        <p class="then">For a linked file "Discard local edit (restore from Zotero)" isn't offered (the prompt says why) — nor whenever the plugin can't confirm that Zotero holds a separate stored copy. Requested anyway, or when the two paths turn out to name the same file, it is refused before anything is copied: the file keeps your edit and its record is unchanged. Re-stamp the baseline (keep the edit) or pause syncing the file instead.</p>
+        <p class="note">Fixed in v3.1.1: "restoring" a linked PDF from itself erased it — copying a file onto its own path empties it to 0 bytes (verified on Zotero 10.0.9).</p>
+      </div>
+
+      <div class="case">
+        <div class="case-id">E.42 <span class="mode-tag m2">M2</span><span class="mode-tag m3">M3</span></div>
+        <h4>Resolver stays inside the item's own watch folder</h4>
+        <p class="when">You have several watch folders and, from Settings, resolve a suppressed or conflict-blocked item or restore a trashed folder.</p>
+        <p class="then">Every action runs under the watch folder — and the target collection or library — that the item belongs to, and only that folder's tracking record changes; another folder holding the same relative path is never touched. Each prompt names the item's watch folder, and "Restore folders…" lists the plugin trash of every watch folder, restoring each folder into the one it came from. If an item's watch folder has been removed (or can't be determined), nothing is moved or changed and the resolver says so.</p>
+        <p class="note">Fixed in v3.1.1: earlier versions resolved every item against the original single-folder setting (<code>sourcePath</code>) instead of the folder the item lives in.</p>
+      </div>
+
     </div>
   </div>
 </div>
@@ -842,7 +926,7 @@ footer ul { list-style: none; padding: 0; margin: 0; display: flex; gap: 20px }
 <footer>
   <div class="wrap">
     <div class="row">
-      <div><b>Zotero Watch Folder — inclusion / exclusion</b> · v3.1.0 · Covers Zotero 7, 8, 9 · Last updated 2026-07-26</div>
+      <div><b>Zotero Watch Folder — inclusion / exclusion</b> · v3.1.1 · Covers Zotero 7, 8, 9, 10 · Last updated 2026-12-02</div>
       <ul>
         <li><a href="index.html">Overview</a></li>
         <li><a href="test-plan.html">What to try</a></li>

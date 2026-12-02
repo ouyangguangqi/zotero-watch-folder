@@ -1,7 +1,7 @@
 # Changes vs. upstream (`josesiqueira/zotero-watch-folder`)
 
 This fork (`ouyangguangqi/zotero-watch-folder`) diverged from upstream at commit
-`9d7e6bf` and is currently at **v3.1.0**. Upstream has had no functional changes
+`9d7e6bf` and is currently at **v3.1.1**. Upstream has had no functional changes
 since the fork point (only automated "downloads badge count" chores).
 
 This document summarizes every meaningful change, grouped so it's clear which
@@ -9,7 +9,7 @@ parts are **fork-only identity changes** (must NOT be contributed upstream) and
 which are **portable features/fixes** (candidates for a pull request).
 
 - Fork point: upstream `9d7e6bf`
-- Fork commits since: **33**
+- Fork commits since: **34** through `f25104e` (the v3.1.0 docs; the v3.1.1 release lands on top)
 - License: GPL-3.0-only (unchanged — contributions are license-compatible)
 
 ---
@@ -25,16 +25,16 @@ rename the project and point auto-updates at this fork).
 | Add-on id | `watch-folder@zotero-plugin.org` → `zotero-watch-folder@ouyangguangqi.github.io` |
 | Name | "Zotero Watch Folder" → "Zotero Watch Folder (Fork)" |
 | `update_url` | upstream URL → `raw.githubusercontent.com/ouyangguangqi/zotero-watch-folder/main/update.json` |
-| `build/package.mjs` | `ADDON_ID`, `GITHUB_USERNAME` default `ouyangguangqi` |
+| `build/package.mjs` + `build/updateManifest.mjs` | `ADDON_ID` (now in `updateManifest.mjs`, whose stale-bundle guard also refuses a bundle carrying the upstream id), `GITHUB_USERNAME` default `ouyangguangqi` |
 | `content/index.mjs` | `PreferencePanes.register` `pluginID` matches the new id |
-| Versions | `manifest.json` / `package.json` bumped through 2.9.0 → **3.1.0**; `update.json` regenerated; version badges in `index.html` / `test-*.html` |
+| Versions | `manifest.json` / `package.json` bumped through 2.9.0 → **3.1.1**; `update.json` regenerated (merged per version since v3.1.1); version badges in `index.html` / `test-*.html` |
 
 **Kept identical** so a user's config carries over: pref branch
 `extensions.zotero.watchFolder.*` and the chrome/locale package name
 `zotero-watch-folder`.
 
 Commits: `80ff0d5` (rebrand/v3.0.0), the various `chore: bump version` / `docs: vX`
-commits, `383837a` (v3.1.0 release).
+commits, `383837a` (v3.1.0 release), and the v3.1.1 release.
 
 ---
 
@@ -125,6 +125,50 @@ Commits: `741a647`, `bf9622e`, `cc4f2ee`, `4b79f6e`, `62d1a71`, `fe06a43`.
   `watchMappings="[]"` which equals the default, so it's dropped from `prefs.js`
   on shutdown; the migration used to re-fold stale scalars into a phantom
   mapping on restart. Now guarded on the durable `watchMappingsMulti` gate.
+- **v3.1.1 — Zotero 10 + data-safety fixes** (v3.1.1 release). Each fixes
+  code that already existed at the fork point, so all are upstream candidates
+  (the mirror-move and resolver changes need adapting: they also handle
+  per-mapping records):
+  - `canonicalPath.relativePathToCollection` calls `getByParent(parent.id)`.
+    The old second argument (`libraryID`) is Zotero's `recursive` flag, so a
+    same-named deeper collection could win: a PDF in `Research/Methods/` was
+    filed into `Research › Archive › Methods`. On macOS/Windows a unique
+    letter-case-only sibling match is now reused (two or more → nothing
+    created), so no case-variant duplicate collection is made.
+  - `isSpecialCollection` is an allowlist: any non-`C` `treeViewID` is
+    virtual. The old `DUTPSFL` denylist missed Recently Read (`Y`), Retracted
+    Items (`R`) and other tree rows (`HG` group header, `I<n>` fallback).
+  - Mirror moves fail closed. `mirrorExecutor` runs a read-only pre-flight and
+    refuses existing, tracked or inside-source destinations; a folder then
+    moves with one atomic `nsIFile.renameTo` (never across drives: Gecko's
+    cross-volume directory move skips files it can't copy, then deletes the
+    source) and a file with one no-overwrite `IOUtils.move`. A case-only
+    folder rename goes through a temporary name; an orphaned tracked claimant
+    is re-pointed or dropped (tracking only). The copy+remove fallbacks and
+    their rollback deletes are gone from `mirrorExecutor`, `watchFolder` and
+    `suppressionResolver`. This fixes a confirmed data loss: a Mode 2 folder
+    rename in Finder made the plugin's own echo delete the renamed folder.
+  - `suppressionResolver` acts under each record's own watch folder
+    (`mappingId`, not the legacy `sourcePath` scalar), moves folders with one
+    `renameTo` (Move outside / restore), and refuses "Discard local edit" for
+    a linked file or same-file copy (`IOUtils.copy(p, p)` truncates `p` to 0
+    bytes); the prefs pane hides that choice for linked files.
+  - `os_trash` is retired. Gecko 115/140 has no `nsIFile.moveToTrash`, and
+    the old helper silently fell back to a permanent delete. A stored value
+    is treated as `ask`, the resolver's TRASH actions keep the file, and the
+    prefs card is replaced by a notice row.
+  - Zotero 10 support (`strict_max_version` `10.*`). The bundle loads via
+    `loadSubScriptWithOptions(…, {target, allowUnsafeURL: true})` (Zotero 11
+    prep), and esbuild targets `firefox115`. The new
+    `test/unit/prefsParity.test.mjs` pins `prefs.js` ≡ bootstrap defaults
+    (Zotero auto-loads `prefs.js`).
+  - Release tooling: `build/updateManifest.mjs` + `package.mjs` merge
+    `update.json` (older entries kept) and refuse a stale/foreign `dist/`;
+    the zip is deterministic, and a different hash for a version already
+    listed needs `--replace`. `build/compat.mjs` (`npm run compat`) widens
+    `strict_max_version` without re-zipping; a cap more than one major ahead
+    needs `--force`, majors ≥ 1000 are rejected, and 3.1.0 is pinned at `9.*`
+    (`MAX_VERSION_CEILINGS`). The add-on ids inside are section-A identity.
 
 ---
 
@@ -133,7 +177,9 @@ Commits: `741a647`, `bf9622e`, `cc4f2ee`, `4b79f6e`, `62d1a71`, `fe06a43`.
 - New unit suites: `mappingRouter`, `fileScanner.scanTree`, plus additions to
   `mappings`, `mirrorExecutor`, `collectionWatcher`, `itemMembershipHandler`,
   `canonicalPath`, `reconcile`, `watchFolder`, `preferences`. Suite grew to
-  **1044 tests / 30 files** (upstream was ~965/28 at the fork point).
+  **1044 tests / 30 files** at v3.1.0 and **1340 tests / 33 files** at v3.1.1
+  (new: `mirrorMoveSafety`, `prefsParity`, `updateManifest`); upstream was
+  ~965/28 at the fork point.
 - `docs/mode2-mode3-design.md` — the Mode 2/3 design + safety plan.
 - `CLAUDE.md` — updated dev/architecture notes.
 

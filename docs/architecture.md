@@ -17,7 +17,7 @@ A visual map of Zotero Watch Folder: the layers, the two independent dials (sync
 7. [Module map](#7-module-map)
 8. [Safety gates & invariants](#8-safety-gates--invariants)
 9. [The tracking store](#9-the-tracking-store)
-10. [Platform reference (Zotero 7/8/9)](#10-platform-reference-zotero-789)
+10. [Platform reference (Zotero 7/8/9/10)](#10-platform-reference-zotero-78910)
 
 ---
 
@@ -366,7 +366,7 @@ flowchart TB
 | `collectionWatcher.mjs` | Zotero notifier (`collection`, `collection-item`) → mirror actions |
 | `folderEventDetector.mjs` | Disk-side diff → folder-deleted/renamed events |
 | `itemMembershipHandler.mjs` | `collection-item` add/remove → canonical recompute |
-| `mirrorExecutor.mjs` | **Single FS-mutation bottleneck**; per-key locks; conflict gates; cross-FS fallback |
+| `mirrorExecutor.mjs` | **Single FS-mutation bottleneck**; per-key locks; conflict gates; fail-closed moves (read-only pre-flight, then a folder moves with one atomic `nsIFile.renameTo` — never across drives — and a file with one no-overwrite `IOUtils.move`; no copy fallback, no cleanup deletes) |
 | `storageStrategy.mjs` | Resolves stored/linked/mirror; Reclaim + Build/Repair Mirror engines |
 | `baseline.mjs` | First-run reconcile for a sync root |
 | `trackingStore.mjs` | Persisted file/collection/tombstone records + indexes |
@@ -381,14 +381,16 @@ flowchart TB
 
 These are the load-bearing rules that keep "sync" from meaning "lose data":
 
-- **Sync-root scoping.** The plugin only ever touches the chosen sync-root collection and everything *below* it. Walks are downward from the root; special collections (Trash, Duplicates, Unfiled, My Publications, saved searches) are filtered out.
+- **Sync-root scoping.** The plugin only ever touches the chosen sync-root collection and everything *below* it. Walks are downward from the root, one level at a time (direct children only, so a same-named deeper collection never wins a path match; on macOS/Windows a unique letter-case-only match is reused, so no case-variant duplicate is created); only real collections are enumerated, and anything that isn't one — Trash, Duplicates, Unfiled, Recently Read, Retracted Items, My Publications, saved searches, feeds, library/group header rows — is filtered out (`isSpecialCollection`: any tree id not starting with `C` is virtual).
 - **Two deletion conflict gates** (mode 3):
   - `canSafelyMove` — local-hash gate. Zotero→local deletions refuse if the local file was edited (→ CONFLICT_BLOCKED).
   - `canSafelyTrashZoteroAttachment` — Zotero-freshness gate, **fail-closed**. Local→Zotero deletions refuse if the stored bytes changed *or can't be verified*.
 - **Suppress-not-drop.** When a record's file still exists, mode 2 (and mode-3 "never"-delete) flips it to *suppressed* rather than dropping tracking — a dropped record + a present file = re-import loop.
 - **Canonical vs shadow records.** Two copies of the same file under the root share one Zotero key; only the canonical path is ever disk-deleted. Shadows are dropped from tracking without touching disk.
-- **Recoverable trash.** Mode-3 deletes move into `.zotero-watch-trash/` (or OS trash), never hard-delete; that dir is excluded from scanning so trashed files aren't re-imported.
-- **One mutation bottleneck.** Every filesystem mutation goes through `mirrorExecutor` behind per-key (`collection:<key>` / `attachment:<key>`) promise-chain locks. No global lock, no bypass.
+- **Recoverable trash.** Mode-3 deletes move into `.zotero-watch-trash/` and never hard-delete unless you choose permanent deletion (per batch from the prompt, or `permanent` set via about:config). There is no OS-trash option (Zotero's platform has no API for it). A trash move that can't complete keeps the file (suppressed) rather than deleting it. The trash dir is excluded from scanning so trashed files aren't re-imported.
+- **Fail-closed moves.** Every mirror move (`mirrorExecutor`) first runs a read-only pre-flight. It is refused — warning, nothing changed — if the destination already exists, is tracked for another item, sits inside the source, or can't be checked. Source already gone and destination present — or a letter-case-only rename the folder already shows on disk — is treated as already moved (the echo of a rename done in Finder): no disk action. A genuine case-only folder rename on a case-insensitive disk goes through a unique temporary name (two renames; renamed back on failure). A folder then moves with one atomic `nsIFile.renameTo`, which never crosses drives (refused, folder left in place — Gecko's own cross-volume directory move silently skips files it can't copy, then deletes the source); a file moves with one `IOUtils.move` + `noOverwrite`. No copy fallback, no cleanup or rollback delete. A dead collection record whose folder is gone and whose collection is trashed or now elsewhere no longer blocks the path: it is re-pointed or dropped (tracking only). Trash, restore and resolver moves (in `watchFolder` / `suppressionResolver`) use the same primitives after an existence check.
+- **Resolver scope.** `suppressionResolver` acts under each record's own watch folder and target (its `mappingId`), never the legacy `sourcePath` scalar; an unresolvable one refuses (`no-watch-root`). "Discard local edit" refuses a linked file or a same-file copy (copying a file onto itself truncates it).
+- **One mutation bottleneck.** Every mirror-mode filesystem mutation goes through `mirrorExecutor` behind per-key (`collection:<key>` / `attachment:<key>`) promise-chain locks. No global lock, no bypass.
 - **Bulk guard.** Deletes affecting more than 10 items *or* more than 20% of tracked items require explicit confirmation; declining demotes to a non-destructive "mark missing."
 
 ---
@@ -413,15 +415,18 @@ flowchart LR
 
 ---
 
-## 10. Platform reference (Zotero 7/8/9)
+## 10. Platform reference (Zotero 7/8/9/10)
 
-The plugin is a **bootstrapped Zotero add-on** — a `.xpi` (zip) holding `manifest.json`, `bootstrap.js`, `prefs.js`, `content/`, and `locale/<lang>/*.ftl`. `bootstrap.js` registers chrome, seeds default prefs in code (the root `prefs.js` is *not* auto-loaded), loads the esbuild bundle, and calls `Zotero.WatchFolder.hooks.*` on lifecycle events.
+The plugin is a **bootstrapped Zotero add-on** — a `.xpi` (zip) holding `manifest.json`, `bootstrap.js`, `prefs.js`, `content/`, and `locale/<lang>/*.ftl`. Zotero loads the root `prefs.js` into the default pref branch before calling `startup()`. `bootstrap.js` then registers chrome, re-applies the same defaults in code (the two lists must stay identical — `test/unit/prefsParity.test.mjs`), runs the pref migrations, loads the esbuild bundle (`Services.scriptloader.loadSubScriptWithOptions(url, {target, allowUnsafeURL: true})`), and calls `Zotero.WatchFolder.hooks.*` on lifecycle events.
 
 | Zotero | Runtime | Status |
 |---|---|---|
-| 7 | Firefox 115 | Compatible |
+| 7 | Firefox 115 | Compatible (oldest supported runtime; the bundle targets `firefox115`) |
 | 8 | Firefox 140 | Primary development target |
-| 9 | Firefox 140+ | Compatible per manifest (`strict_max_version: 9.*`); live-verified on 9.0.4 |
+| 9 | Firefox 140 | Compatible; live-verified on 9.0.4 |
+| 10 | Firefox 140 | Compatible per manifest (`strict_max_version: 10.*`); v3.1.1 smoke-tested on 10.0.9 |
+
+Zotero 11 (Firefox 153) is not declared yet: `strict_max_version` is only widened after testing on the new major's beta, via `update.json` (see [DEVELOPERS.md](DEVELOPERS.md#build--dev-commands)).
 
 ### Platform rules (Firefox-140 era)
 
@@ -456,11 +461,12 @@ Fluent only. `.ftl` files in `locale/<lang>/` auto-register; all identifiers are
 
 - [ ] No `.jsm`, no `OS.File` / `OS.Path`, no Bluebird usage.
 - [ ] `shutdown()` releases every timer, observer, DOM node, and chrome handle.
-- [ ] `prefs.js` is in the XPI root **and** defaults are seeded in `bootstrap.js`.
+- [ ] `prefs.js` (XPI root, auto-loaded by Zotero) and `bootstrap.js` `_initDefaultPrefs` list the same 39 defaults (`prefsParity.test.mjs`).
 - [ ] DB transactions use `async` functions, not generators.
 - [ ] `setTimeout`, not `setInterval`, for polling.
 - [ ] `package.json` and `manifest.json` versions match; `update.json` is committed to `main` (served from raw.githubusercontent.com per `manifest.json`).
+- [ ] `strict_max_version` is set (Zotero refuses an install without it) and names only a tested major; never re-package an already-published version.
 
 ---
 
-*This document describes the v2 sync-root-scoped, mode-based architecture (current as of v2.6.2), and merges the former sync-design notes and Zotero-platform reference into one place. The cloud layer (§5) is descriptive — Zotero's native sync and any external provider; the plugin itself does not upload to any cloud.*
+*This document describes the v2 sync-root-scoped, mode-based architecture (current as of v2.6.2; the §8 safety notes and the §10 platform reference are updated for v3.1.1), and merges the former sync-design notes and Zotero-platform reference into one place. The cloud layer (§5) is descriptive — Zotero's native sync and any external provider; the plugin itself does not upload to any cloud.*

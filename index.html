@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="google-site-verification" content="XP_ZFaIuLnJqQitqvEoixcqMnlcwW0aneb-vtvPbM4g" />
-<title>Zotero Watch Folder: auto-import PDFs on Zotero 7, 8 &amp; 9</title>
-<meta name="description" content="The Zotero 7/8/9 watch-folder plugin (a.k.a. watchfolder): watch a folder, auto-import new PDFs into the right collection, fetch metadata, rename files, mirror your collection tree to disk, and safely two-way-sync deletes with a recoverable trash.">
+<title>Zotero Watch Folder: auto-import PDFs on Zotero 7, 8, 9 &amp; 10</title>
+<meta name="description" content="The Zotero 7/8/9/10 watch-folder plugin (a.k.a. watchfolder): watch a folder, auto-import new PDFs into the right collection, fetch metadata, rename files, mirror your collection tree to disk, and safely two-way-sync deletes with a recoverable trash.">
 <link rel="canonical" href="https://josesiqueira.github.io/zotero-watch-folder/">
 
 <!-- Open Graph / Twitter cards — rich link previews on Reddit, the Zotero
@@ -13,7 +13,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Zotero Watch Folder">
 <meta property="og:title" content="Zotero Watch Folder — drop a PDF, it lands in Zotero">
-<meta property="og:description" content="The Zotero 7/8/9 watch-folder plugin: drop a PDF in a folder and it auto-imports into Zotero with metadata, dedup, smart rules, and optional two-way collection sync with safe delete.">
+<meta property="og:description" content="The Zotero 7/8/9/10 watch-folder plugin: drop a PDF in a folder and it auto-imports into Zotero with metadata, dedup, smart rules, and optional two-way collection sync with safe delete.">
 <meta property="og:url" content="https://josesiqueira.github.io/zotero-watch-folder/">
 <meta property="og:image" content="https://josesiqueira.github.io/zotero-watch-folder/docs/res/social-card.png">
 <meta property="og:image:width" content="1280">
@@ -21,7 +21,7 @@
 <meta property="og:image:alt" content="Zotero Watch Folder settings open over a Zotero library">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Zotero Watch Folder — drop a PDF, it lands in Zotero">
-<meta name="twitter:description" content="The Zotero 7/8/9 watch-folder plugin: drop a PDF in a folder and it auto-imports into Zotero with metadata, dedup, and optional two-way collection sync.">
+<meta name="twitter:description" content="The Zotero 7/8/9/10 watch-folder plugin: drop a PDF in a folder and it auto-imports into Zotero with metadata, dedup, and optional two-way collection sync.">
 <meta name="twitter:image" content="https://josesiqueira.github.io/zotero-watch-folder/docs/res/social-card.png">
 
 <style>
@@ -410,9 +410,9 @@ footer .fine {
   "name": "Zotero Watch Folder",
   "alternateName": "Zotero watch folder plugin",
   "applicationCategory": "Utilities",
-  "operatingSystem": "Zotero 7, 8, and 9 (Windows, macOS, Linux)",
-  "softwareVersion": "3.1.0",
-  "description": "A watch folder for Zotero 7, 8, and 9: drop a PDF into a folder and it auto-imports into your Zotero library with metadata retrieval, content-hash dedup, smart rules, template renaming, and optional two-way collection-to-disk mirroring with guarded, recoverable deletes.",
+  "operatingSystem": "Zotero 7, 8, 9, and 10 (Windows, macOS, Linux)",
+  "softwareVersion": "3.1.1",
+  "description": "A watch folder for Zotero 7, 8, 9, and 10: drop a PDF into a folder and it auto-imports into your Zotero library with metadata retrieval, content-hash dedup, smart rules, template renaming, and optional two-way collection-to-disk mirroring with guarded, recoverable deletes.",
   "url": "https://josesiqueira.github.io/zotero-watch-folder/",
   "downloadUrl": "https://github.com/josesiqueira/zotero-watch-folder/releases/latest",
   "sameAs": "https://github.com/josesiqueira/zotero-watch-folder",
@@ -455,12 +455,12 @@ footer .fine {
     <div>
       <div class="eyebrow">
         <span class="dot"></span>
-        v3.1.0 · Zotero 7 / 8 / 9 · GPL-3.0
+        v3.1.1 · Zotero 7 / 8 / 9 / 10 · GPL-3.0
       </div>
       <h1>Your <em>Zotero watch folder.</em></h1>
       <p class="lede">
         <b>Drop a PDF, it lands where it belongs.</b> A watch folder for
-        <b>Zotero 7, 8, and 9</b> that imports new files into the right
+        <b>Zotero 7, 8, 9, and 10</b> that imports new files into the right
         collection, <b>fetches metadata</b>, <b>renames</b> them from a
         template, and keeps your collection tree <b>mirrored to disk</b>,
         both ways, with a recoverable trash and conflict gate so nothing
@@ -472,7 +472,7 @@ footer .fine {
         <a class="btn btn-ghost" href="test-cases.html">Inclusion / Exclusion →</a>
       </div>
       <div class="hero-meta">
-        <span><b>1044</b> unit tests passing</span>
+        <span><b>1340</b> unit tests passing</span>
         <span><b>3</b> sync modes</span>
         <span><b>39</b> tunable preferences</span>
         <span><b>0</b> release-blocking issues</span>
@@ -769,7 +769,7 @@ footer .fine {
     <div class="safety-grid">
       <div class="safety-card">
         <h4>Recoverable trash by default</h4>
-        <p>Mode 3 trashes go to <code>.zotero-watch-trash/&lt;rel&gt;</code> under your watch root. Collision-suffixed (<code>name.&lt;ms&gt;.ext</code>) so nothing is overwritten. Skipped by the scanner so it isn't re-imported.</p>
+        <p>Mode 3 trashes go to <code>.zotero-watch-trash/&lt;rel&gt;</code> under your watch root. Collision-suffixed (<code>name.&lt;ms&gt;.ext</code>) so nothing is overwritten. Skipped by the scanner so it isn't re-imported. If a file can't be moved there, it stays where it is (with a warning) — it is never deleted instead.</p>
       </div>
       <div class="safety-card warn">
         <h4>Bulk-delete refuses without confirmation</h4>
@@ -777,7 +777,7 @@ footer .fine {
       </div>
       <div class="safety-card">
         <h4>Conflict gate before any move</h4>
-        <p><code>canSafelyMove</code> hashes the live file against the last known stamp. Drift = no move; record flips to <em>conflict-blocked</em>; you resolve via the prefs UX (re-stamp / discard / pause sync).</p>
+        <p><code>canSafelyMove</code> hashes the live file against the last known stamp. Drift = no move; record flips to <em>conflict-blocked</em>; you resolve via the prefs UX (re-stamp / discard / pause sync). And a mirror move never overwrites: if the destination already exists on disk or is tracked for another item, the move is refused with a warning.</p>
       </div>
       <div class="safety-card ok">
         <h4>Shadow guard against cascading trash</h4>
@@ -808,11 +808,11 @@ footer .fine {
     <ol class="install-steps">
       <li>
         <h4>Download the <code>.xpi</code></h4>
-        <p>Grab the latest release from <a href="https://github.com/josesiqueira/zotero-watch-folder/releases">GitHub Releases</a>. Current build: <code>v2.8.5</code>.</p>
+        <p>Grab the latest release from <a href="https://github.com/josesiqueira/zotero-watch-folder/releases">GitHub Releases</a>. Current build: <code>v3.1.1</code>.</p>
       </li>
       <li>
         <h4>Install in Zotero</h4>
-        <p>Open <code>Tools → Add-ons</code> (Zotero 7) or <code>Tools → Plugins</code> (Zotero 8/9). Click the gear, choose <em>Install Add-on From File…</em>, pick the <code>.xpi</code>. Restart Zotero when prompted.</p>
+        <p>Open <code>Tools → Add-ons</code> (Zotero 7) or <code>Tools → Plugins</code> (Zotero 8/9/10). Click the gear, choose <em>Install Add-on From File…</em>, pick the <code>.xpi</code>. Restart Zotero when prompted.</p>
       </li>
       <li>
         <h4>Pick your watch folder</h4>
@@ -910,12 +910,12 @@ footer .fine {
         <tr>
           <td><span class="key">diskDeleteOnTrash</span></td>
           <td><code>ask</code></td>
-          <td>When you trash in Zotero: <code>ask</code>, <code>plugin_trash</code> (recoverable, default in dialog), <code>os_trash</code>, <code>permanent</code>, <code>never</code>. Only effective in Mode 3.</td>
+          <td>When you trash in Zotero: <code>ask</code> (a dialog per batch), <code>plugin_trash</code> (recoverable; the dialog's default), <code>never</code>, or <code>permanent</code> (about:config only — Settings never offers it and shows a warning). Only effective in Mode 3. The old <code>os_trash</code> ("Move to system trash") is retired: Zotero has no system-trash API, so it never worked — earlier versions deleted the file permanently instead. A saved <code>os_trash</code> now behaves like <code>ask</code>.</td>
         </tr>
         <tr>
           <td><span class="key">diskDeleteSync</span></td>
-          <td><code>auto</code></td>
-          <td>When you delete a tracked file on disk: <code>auto</code> trashes the Zotero item (with bulk guard), <code>never</code> does nothing.</td>
+          <td><code>ask</code></td>
+          <td>When you delete a tracked file on disk: <code>ask</code> prompts (Move to Trash / Keep / Delete Permanently, with an "always do this" option), <code>auto</code> moves the Zotero item to the Bin (with bulk guard), <code>never</code> leaves Zotero untouched. No UI → keep.</td>
         </tr>
         <tr>
           <td><span class="key">duplicateCheck</span></td>
@@ -946,7 +946,7 @@ footer .fine {
     <div class="faq">
       <details>
         <summary>Is this a ZotFile or Mendeley watch-folder alternative?</summary>
-        <p>Effectively, yes. ZotFile's folder-monitoring was always limited and ZotFile is not maintained for Zotero 7+; Mendeley's old "watch folder" has no Zotero equivalent built in. Zotero Watch Folder fills that gap on Zotero 7, 8, and 9: point it at a folder and new PDFs import automatically, with metadata, dedup, renaming, and an optional collection-to-disk mirror. It is an active, open-source plugin rather than a stalled fork.</p>
+        <p>Effectively, yes. ZotFile's folder-monitoring was always limited and ZotFile is not maintained for Zotero 7+; Mendeley's old "watch folder" has no Zotero equivalent built in. Zotero Watch Folder fills that gap on Zotero 7, 8, 9, and 10: point it at a folder and new PDFs import automatically, with metadata, dedup, renaming, and an optional collection-to-disk mirror. It is an active, open-source plugin rather than a stalled fork.</p>
       </details>
       <details>
         <summary>Can Zotero auto-import PDFs from a folder automatically?</summary>
@@ -973,8 +973,8 @@ footer .fine {
         <p>More than 10 files <em>or</em> more than 20% of your tracked items in a single operation. Both <code>_handleZoteroTrash</code> (Zotero-side bulk trash) and <code>_handleExternalDeletions</code> (disk-side bulk rm) go through the same guard. Decline at the prompt and propagation is demoted to "mark missing".</p>
       </details>
       <details>
-        <summary>Can I run it on Zotero 7, 8, or 9?</summary>
-        <p>Yes to all three. The manifest declares <code>strict_min_version: 6.999</code> and <code>strict_max_version: 9.*</code>, so it installs on Zotero 7, Zotero 8, and Zotero 9. Primary development target is Zotero 8, and it is live-verified on 9.0.4.</p>
+        <summary>Can I run it on Zotero 7, 8, 9, or 10?</summary>
+        <p>Yes to all four. The manifest declares <code>strict_min_version: 6.999</code> and <code>strict_max_version: 10.*</code>, so it installs on Zotero 7, 8, 9, and every Zotero 10.x release. Primary development target is Zotero 8; it was live-verified on 9.0.4, and v3.1.1 was smoke-tested on Zotero 10.0.9 (install, settings pane, a Mode 1 import into nested collections, and Mode 2 folder renames in Finder and in Zotero, including letter-case-only ones). Zotero 11 isn't declared yet: the plugin only claims a Zotero version it has been tested on, and compatibility can be widened later without reinstalling.</p>
       </details>
       <details>
         <summary>Where do my PDFs actually live — Zotero or my folder?</summary>
@@ -994,14 +994,25 @@ footer .fine {
     <div class="section-eyebrow">Where we are, where we're going</div>
     <h2>Roadmap.</h2>
     <p class="section-lede">
-      v2.8.5 is the current stable release: every imported PDF now ends up with a
-      parent registry item, even when Zotero's recognizer can't identify it. It
-      builds on the v2.8.4 redesigned Settings pane, the v2.8.3 no-orphaned-records
+      v3.1.1 is the current stable release: Zotero 10 support plus data-safety
+      fixes. A PDF dropped into a subfolder always lands in the direct child
+      collection of that name; a Mode 2 folder rename done on disk (e.g. in
+      Finder) no longer gets the folder deleted; mirror moves never overwrite or
+      delete anything, and folders are never copied across drives (they refuse
+      and warn instead); letter-case-only renames are mirrored safely; and the
+      never-working "Move to system trash" option is gone (a saved choice now
+      behaves like "Ask"). It builds on the v3.1.0
+      Mode 2 mirror for multiple watch folders, the v2.8.5 no-orphan imports,
+      the v2.8.4 redesigned Settings pane, the v2.8.3 no-orphaned-records
       delete, the v2.8.2 two-way-delete prompt, the v2.8.1 audit-hardening pass,
       the v2.8.0 Check &amp; Repair tool, the v2.7 whole-library mirror default and
       the v2.6.x data-safety wave.
-      The bar to ship was: 1044 unit tests passing across 30 files,
-      live-Zotero MCP validation on Zotero 9.0.4, and no known data-loss path.
+      The bar to ship was: 1340 unit tests passing across 33 files, and a smoke
+      test in an isolated Zotero 10.0.9 profile (install, settings pane, a Mode 1
+      nested-collection import, Mode 2 folder renames in Finder and in Zotero,
+      including letter-case-only ones). Known open issues are listed in the
+      v3.1.1 release notes. Earlier releases were
+      validated live with the MCP runbooks on Zotero 9.0.4.
     </p>
 
     <ul class="roadmap-list">
@@ -1192,13 +1203,13 @@ git clone https://github.com/josesiqueira/zotero-watch-folder
 cd zotero-watch-folder
 npm install
 
-<span class="c"># unit tests (1044 passing, 30 files)</span>
+<span class="c"># unit tests (1340 passing, 33 files)</span>
 npm test
 
-<span class="c"># build the bundle Zotero actually runs</span>
+<span class="c"># build the bundle Zotero actually runs (build wipes dist/, so it goes first)</span>
+npm run build     <span class="c"># fresh dist/: root files, content/ (minus .mjs), locale/</span>
 npm run bundle    <span class="c"># content/index.mjs → dist/content/scripts/watchFolder.js</span>
-npm run build     <span class="c"># copies the rest of dist/</span>
-npm run package   <span class="c"># produces the .xpi + sha256 + update.json</span>
+npm run package   <span class="c"># produces the .xpi + sha256, merges its entry into update.json</span>
 
 <span class="c"># reload in a running Zotero (via MCP bridge)</span>
 <span class="k">zotero_plugin_reload</span> { pluginId: <span class="s">"watch-folder@zotero-plugin.org"</span> }</pre>
@@ -1222,7 +1233,7 @@ npm run package   <span class="c"># produces the .xpi + sha256 + update.json</sp
       </ul>
     </div>
     <div class="fine">
-      GPL-3.0 · v3.1.0 · Built for Zotero 7 / 8 / 9 (verified on 9.0.4) · Last updated 2026-07-26
+      GPL-3.0 · v3.1.1 · Built for Zotero 7 / 8 / 9 / 10 (verified on 9.0.4, smoke-tested on 10.0.9) · Last updated 2026-12-02
     </div>
   </div>
 </footer>
