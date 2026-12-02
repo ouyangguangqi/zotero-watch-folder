@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero Watch Folder (Fork)",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Watch multiple folders and auto-import PDFs into Zotero, each folder mapped to its own collection or the whole library. Fork of Jose Siqueira's Zotero Watch Folder.",
   "author": "Guangqi Ouyang (fork of Jose Siqueira's Zotero Watch Folder)",
   "icons": {
@@ -13,7 +13,7 @@
       "id": "zotero-watch-folder@ouyangguangqi.github.io",
       "update_url": "https://raw.githubusercontent.com/ouyangguangqi/zotero-watch-folder/main/update.json",
       "strict_min_version": "6.999",
-      "strict_max_version": "9.*"
+      "strict_max_version": "10.*"
     }
   }
 }
