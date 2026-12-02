@@ -20,7 +20,11 @@ async function bundle() {
             format: 'iife',
             globalName: '_ZoteroWatchFolderTemp',
             platform: 'browser',
-            target: 'firefox128',   // Zotero 8 is based on Gecko/Firefox 128-140
+            // Oldest supported runtime: strict_min_version 6.999 = Zotero 7 =
+            // Firefox 115 ESR (Zotero 8/9/10 = Firefox 140 ESR). esbuild only
+            // lowers SYNTAX: runtime APIs newer than Firefox 115 still need a
+            // fallback.
+            target: 'firefox115',
             outfile: path.join(projectRoot, 'dist/content/scripts/watchFolder.js'),
             external: ['zotero*'],
             banner: {

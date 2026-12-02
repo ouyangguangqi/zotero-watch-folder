@@ -1,6 +1,7 @@
 /**
- * Zotero Watch Folder - Bootstrap Entry Point
- * Loads bundled script for Zotero 7/8 compatibility.
+ * Zotero Watch Folder - Bootstrap Entry Point (Zotero 7/8/9/10).
+ * Registers chrome, re-applies default prefs, runs the pref migrations, then
+ * loads the esbuild bundle and forwards the lifecycle hooks to it.
  */
 
 var chromeHandle;
@@ -21,8 +22,10 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
 
   await Zotero.initializationPromise;
 
-  // Set default preferences so Zotero.Prefs.get() works before the user
-  // has opened the pref pane (prefs.js at XPI root is not auto-loaded).
+  // Re-apply the default preferences. Zotero has already loaded the XPI-root
+  // prefs.js into the default branch before calling startup(); setting the
+  // same values here keeps the defaults in place even if that load failed
+  // (Zotero only logs a prefs.js error), before the migrations below read them.
   _initDefaultPrefs();
 
   // v2.7 migration: the scopeMode default flipped to 'library' (whole-library
@@ -48,9 +51,13 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   ctx._globalThis = ctx;
 
   try {
-    Services.scriptloader.loadSubScript(
+    // loadSubScriptWithOptions + allowUnsafeURL is Zotero 11's documented way
+    // to load a plugin's own script: Firefox 153 refuses jar:/file: subscripts
+    // without it. Zotero 7-10 (Firefox 115/140) ignore the unknown option, and
+    // { target } behaves exactly like loadSubScript(url, ctx).
+    Services.scriptloader.loadSubScriptWithOptions(
       rootURI + "content/scripts/watchFolder.js",
-      ctx
+      { target: ctx, allowUnsafeURL: true }
     );
   } catch (e) {
     Zotero.logError(`[WatchFolder] Failed to load bundle: ${e}`);
@@ -106,10 +113,12 @@ async function shutdown({ id, version, resourceURI, rootURI }, reason) {
 function uninstall(data, reason) {}
 
 // ---------------------------------------------------------------------------
-// Default preferences  (canonical source of defaults at runtime — `prefs.js`
-// at the XPI root is NOT auto-loaded by Zotero). MUST stay in sync with
-// `prefs.js` — every `_set(...)` line below has a matching `pref(...)` line
-// there, and vice versa.
+// Default preferences. Zotero loads the XPI-root `prefs.js` into the default
+// branch before every startup() (app start, install, upgrade, enable), and
+// this function then re-applies the same values. The two lists MUST stay
+// IDENTICAL (same 39 keys, values and types): a value only in `prefs.js`
+// would stick, and on a type clash the setter below throws and the silent
+// catch keeps the `prefs.js` value. test/unit/prefsParity.test.mjs enforces it.
 // ---------------------------------------------------------------------------
 function _initDefaultPrefs() {
   const branch = Services.prefs.getDefaultBranch("extensions.zotero.watchFolder.");
@@ -133,7 +142,7 @@ function _initDefaultPrefs() {
   _set("postImportAction",       "leave");
   _set("autoRetrieveMetadata",   true);
   _set("metadataFallback",       true);  // when the online recognizer can't identify a PDF, create a parent registry item anyway (page-1 DOI/arXiv/ISBN lookup, else a filename-titled parent) so no import is left a bare orphan attachment.
-  _set("diskDeleteOnTrash",      "ask");  // "ask" | "plugin_trash" | "os_trash" | "permanent" | "never" — no-op in Mode 1; consumed by v2.1/v2.2. plugin_trash = move to .zotero-watch-trash/ under watch root.
+  _set("diskDeleteOnTrash",      "ask");  // "ask" | "plugin_trash" | "permanent" | "never" (legacy "os_trash" is retired and treated as "ask") — no-op in Mode 1; consumed by v2.1/v2.2. plugin_trash = move to .zotero-watch-trash/ under watch root.
   _set("diskDeleteSync",         "ask");  // "ask" | "auto" | "never" — what happens to the matching Zotero item(s) when a watch-folder file is deleted. ask (v2.8.2 default) = prompt (Move to Trash / Keep / Delete Permanently + "always do this"); auto = silently move to Bin (legacy); never = leave Zotero untouched. No-op in Mode 1; consumed by v2.1+.
 
   // v2.0 sync model — sync root + mode

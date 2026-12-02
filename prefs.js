@@ -1,10 +1,11 @@
 // Zotero Watch Folder - Default Preferences
-// These preferences are registered when the plugin loads.
 //
-// IMPORTANT: prefs.js at the XPI root is NOT auto-loaded by Zotero. The
-// canonical source of defaults at runtime is `_initDefaultPrefs()` in
-// `bootstrap.js`. This file exists for tooling/documentation parity only;
-// every entry here MUST have a matching `_set(...)` line in bootstrap.js.
+// Zotero loads this file into the default pref branch before every bootstrap
+// startup() (app start, install, upgrade, enable), and bootstrap.js
+// `_initDefaultPrefs()` then re-applies the same defaults. The two lists MUST
+// stay IDENTICAL: the same 39 keys, values and types (a value only here would
+// stick; on a type clash the bootstrap setter fails silently and this file's
+// value wins). test/unit/prefsParity.test.mjs enforces it.
 
 // Core watch settings
 pref("extensions.zotero.watchFolder.enabled", false);
@@ -16,7 +17,7 @@ pref("extensions.zotero.watchFolder.pdfStorageStrategy", "stored");  // "stored"
 pref("extensions.zotero.watchFolder.postImportAction", "leave");  // "leave", "delete", "move"
 pref("extensions.zotero.watchFolder.autoRetrieveMetadata", true);  // Auto-fetch PDF metadata
 pref("extensions.zotero.watchFolder.metadataFallback", true);  // when the online recognizer can't identify a PDF, create a parent registry item anyway: conservative page-1 DOI/arXiv/ISBN lookup, else a minimal filename-titled parent. Ensures no import is left a bare orphan attachment.
-pref("extensions.zotero.watchFolder.diskDeleteOnTrash", "ask");  // "ask" | "plugin_trash" | "os_trash" | "permanent" | "never" — when an item is trashed in Zotero, what to do with the source file. plugin_trash moves to .zotero-watch-trash/ under the watch root (recoverable + scanner-skipped, v2.2 default if user picks it from the dialog). No-op in Mode 1; consumed by v2.1/v2.2. NOTE (v2.6.3): "permanent" is honored only for a single batch when chosen from the trash prompt — it is NEVER persisted as the standing value (the prompt downgrades it to "plugin_trash" on persist), and the Mode-3 prefs-pane disposition picker deliberately omits it. A "permanent" value here can only arrive via about:config or an old build; the prefs pane shows a warn+revert row when it does.
+pref("extensions.zotero.watchFolder.diskDeleteOnTrash", "ask");  // "ask" | "plugin_trash" | "permanent" | "never" (legacy "os_trash" is retired and treated as "ask") — when an item is trashed in Zotero, what to do with the source file. plugin_trash moves to .zotero-watch-trash/ under the watch root (recoverable + scanner-skipped, v2.2 default if user picks it from the dialog). No-op in Mode 1; consumed by v2.1/v2.2. NOTE (v2.6.3): "permanent" is honored only for a single batch when chosen from the trash prompt — it is NEVER persisted as the standing value (the prompt downgrades it to "plugin_trash" on persist), and the Mode-3 prefs-pane disposition picker deliberately omits it. A "permanent" value here can only arrive via about:config or an old build; the prefs pane shows a warn+revert row when it does.
 pref("extensions.zotero.watchFolder.diskDeleteSync", "ask");  // "ask" | "auto" | "never" — when a file is deleted from the watch folder, what happens to the matching Zotero item(s). "ask" (v2.8.2 default) prompts (Move to Trash / Keep / Delete Permanently, with an "always do this" checkbox); "auto" silently moves the item(s) to the Bin and shows an after-the-fact popup (legacy behavior); "never" leaves Zotero untouched. Fail-safe: no UI → keep. "Delete Permanently" is honored per-batch only and is never persisted as the standing value (downgrades to "auto"). No-op in Mode 1; consumed by v2.1+.
 
 // v2.0 sync model — sync root + mode
@@ -51,3 +52,10 @@ pref("extensions.zotero.watchFolder.smartRules", "[]");
 // Performance
 pref("extensions.zotero.watchFolder.adaptivePolling", true);
 pref("extensions.zotero.watchFolder.maxConcurrentMetadata", 2);
+
+// v2.9 multi-mapping — the folder-list model (see content/mappings.mjs)
+pref("extensions.zotero.watchFolder.watchMappings", "[]");  // JSON: [{id, sourcePath, scopeMode, syncRootCollectionKey, syncRootLibraryID, mode, pdfStorageStrategy}]
+pref("extensions.zotero.watchFolder.watchMappingsMulti", false);  // folder-list model gate; set true by the bootstrap migration and the add-folder flow
+pref("extensions.zotero.watchFolder.baselineCompletedByMapping", "{}");  // JSON: { [id]: baselineKey } — per-mapping replacement for baselineCompletedForRoot
+pref("extensions.zotero.watchFolder.watchRootFingerprintByMapping", "{}");  // JSON: { [id]: {count, namesHash} } — per-mapping replacement for watchRootTopLevelFingerprint
+pref("extensions.zotero.watchFolder.mode3AckByMapping", "{}");  // JSON: { [id]: true } — per-mapping replacement for mode3LibraryDeleteAcknowledged
